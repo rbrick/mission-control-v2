@@ -13,18 +13,13 @@ import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../../components/ui/card";
 import { Text } from "../../components/ui/text";
 import { useNode } from "../../state/nodeContext";
-import { AgentChat } from "./AgentChat";
 
-export function AgentsView({
-  draft,
-}: {
-  readonly draft?: { readonly text: string; readonly nonce: number } | undefined;
-}) {
+/** The agent CLIs on the Mission Control server, and signing in to them. */
+export function AgentProvidersCard() {
   const { server: client } = useNode();
   const [providers, setProviders] = React.useState<ReadonlyArray<AgentProviderStatus>>([]);
   const [loading, setLoading] = React.useState(false);
   const [activeLogin, setActiveLogin] = React.useState<AgentLoginSession | null>(null);
-  const [selectedAgent, setSelectedAgent] = React.useState<AgentProviderKind>("claude");
   const [error, setError] = React.useState<string | null>(null);
 
   const loadProviders = React.useCallback(async () => {
@@ -33,8 +28,6 @@ export function AgentsView({
     try {
       const res = await client.listAgentProviders();
       setProviders(res.providers);
-      const authed = res.providers.find((p) => p.authenticated);
-      if (authed) setSelectedAgent(authed.id);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -63,9 +56,6 @@ export function AgentsView({
   }, [client, activeLogin, loadProviders]);
 
   if (!client) return null;
-
-  const signedIn = providers.filter((p) => p.installed && p.authenticated);
-  const chatProvider = signedIn.find((p) => p.id === selectedAgent) ?? signedIn[0];
 
   const startSignIn = async (provider: AgentProviderKind) => {
     setError(null);
@@ -101,11 +91,11 @@ export function AgentsView({
           <View>
             <View className="flex-row items-center gap-2">
               <Bot size={16} color="#a1a1aa" />
-              <CardTitle>Local Agent Providers</CardTitle>
+              <CardTitle>Assistant</CardTitle>
             </View>
             <CardDescription>
-              Uses provider CLIs installed on your Mission Control server (Claude Code, Codex, OpenCode, Gemini
-              CLI).
+              The assistant runs on your Mission Control server with your own Claude, Codex, OpenCode or
+              Gemini sign-in.
             </CardDescription>
           </View>
           <Button variant="outline" size="sm" disabled={loading} onPress={() => void loadProviders()}>
@@ -146,18 +136,9 @@ export function AgentsView({
               {provider.installed ? (
                 <View className="flex-row gap-2">
                   {provider.authenticated ? (
-                    <>
-                      <Button
-                        variant={chatProvider?.id === provider.id ? "default" : "outline"}
-                        size="sm"
-                        onPress={() => setSelectedAgent(provider.id)}
-                      >
-                        <Text>{chatProvider?.id === provider.id ? "Chatting" : "Chat"}</Text>
-                      </Button>
-                      <Button variant="outline" size="sm" onPress={() => void signOut(provider.id)}>
-                        <Text>Sign out</Text>
-                      </Button>
-                    </>
+                    <Button variant="outline" size="sm" onPress={() => void signOut(provider.id)}>
+                      <Text>Sign out</Text>
+                    </Button>
                   ) : (
                     <Button size="sm" onPress={() => void startSignIn(provider.id)}>
                       <Text>Sign in</Text>
@@ -206,12 +187,6 @@ export function AgentsView({
           ) : null}
         </CardContent>
       </Card>
-
-      <AgentChat
-        provider={chatProvider?.id}
-        providerName={chatProvider?.name}
-        draft={draft}
-      />
     </View>
   );
 }

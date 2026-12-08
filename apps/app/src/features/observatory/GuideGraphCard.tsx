@@ -101,7 +101,7 @@ export function GuideGraphCard() {
           </Text>
         </View>
         <View className="overflow-hidden rounded-lg border border-border bg-muted/40 p-1">
-          <Svg viewBox={`0 0 ${SVG_WIDTH} ${SVG_HEIGHT}`} width="100%" height={120}>
+          <Svg viewBox={`0 0 ${SVG_WIDTH} ${SVG_HEIGHT}`} width="100%" height={120} preserveAspectRatio="none">
             <Line
               x1={0}
               x2={SVG_WIDTH}
@@ -126,8 +126,8 @@ export function GuideGraphCard() {
                 />
               ) : null,
             )}
-            {raPath ? <Path d={raPath} fill="none" stroke="#38bdf8" strokeWidth={1.75} /> : null}
-            {decPath ? <Path d={decPath} fill="none" stroke="#f43f5e" strokeWidth={1.75} /> : null}
+            {raPath ? <Path d={raPath} fill="none" stroke="#38bdf8" strokeWidth={1.5} vectorEffect="non-scaling-stroke" /> : null}
+            {decPath ? <Path d={decPath} fill="none" stroke="#f43f5e" strokeWidth={1.5} vectorEffect="non-scaling-stroke" /> : null}
           </Svg>
         </View>
       </CardContent>
