@@ -1,0 +1,214 @@
+//! The rig nodes this server has paired: pairing, forgetting, and what each one reports.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use futures_util::future::join_all;
+use mission_control_node::types::ObservatoryRigSummary;
+use serde::{Deserialize, Serialize};
+use tokio::sync::RwLock;
+use uuid::Uuid;
+
+use crate::config::{save_server_config, PairedNode, ServerConfig};
+
+const NODE_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// What the app sees of a paired node; the node's own token stays on the server.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeView {
+    pub id: String,
+    pub url: String,
+    pub reachable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    pub rigs: Vec<ObservatoryRigSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct NodeHealth {
+    version: String,
+    #[serde(default)]
+    role: Option<String>,
+    #[serde(default)]
+    rigs: Vec<ObservatoryRigSummary>,
+}
+
+pub struct Fleet {
+    base_dir: PathBuf,
+    config: RwLock<ServerConfig>,
+    http: reqwest::Client,
+}
+
+/// Accepts a node's pairing link (`http://host:3790/#token=…`) or a bare URL plus token.
+pub fn parse_node_link(url: &str, token: Option<&str>) -> Result<(String, String), String> {
+    let (base, fragment) = url.trim().split_once('#').unwrap_or((url.trim(), ""));
+    let link_token = fragment
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("token="))
+        .map(str::to_string);
+    let token = token
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+        .or(link_token)
+        .ok_or_else(|| "Paste the node's pairing link, or its URL and token.".to_string())?;
+    let base = base.trim_end_matches('/');
+    if !(base.starts_with("http://") || base.starts_with("https://")) {
+        return Err("The node URL must start with http:// or https://.".into());
+    }
+    Ok((base.to_string(), token))
+}
+
+impl Fleet {
+    pub fn new(base_dir: PathBuf, config: ServerConfig) -> Self {
+        Self {
+            base_dir,
+            config: RwLock::new(config),
+            http: reqwest::Client::new(),
+        }
+    }
+
+    pub fn http(&self) -> &reqwest::Client {
+        &self.http
+    }
+
+    pub async fn token(&self) -> String {
+        self.config.read().await.token.clone()
+    }
+
+    pub async fn node(&self, id: &str) -> Option<PairedNode> {
+        self.config.read().await.nodes.iter().find(|n| n.id == id).cloned()
+    }
+
+    pub async fn nodes(&self) -> Vec<PairedNode> {
+        self.config.read().await.nodes.clone()
+    }
+
+    async fn health(&self, url: &str) -> Result<NodeHealth, String> {
+        let res = self
+            .http
+            .get(format!("{url}/health"))
+            .timeout(NODE_TIMEOUT)
+            .send()
+            .await
+            .map_err(|e| format!("Could not reach {url}: {e}"))?;
+        if !res.status().is_success() {
+            return Err(format!("{url} answered HTTP {}.", res.status()));
+        }
+        res.json()
+            .await
+            .map_err(|_| format!("{url} is not a Mission Control rig node."))
+    }
+
+    async fn view(&self, node: &PairedNode) -> NodeView {
+        match self.health(&node.url).await {
+            Ok(health) => NodeView {
+                id: node.id.clone(),
+                url: node.url.clone(),
+                reachable: true,
+                version: Some(health.version),
+                rigs: health.rigs,
+                error: None,
+            },
+            Err(error) => NodeView {
+                id: node.id.clone(),
+                url: node.url.clone(),
+                reachable: false,
+                version: None,
+                rigs: Vec::new(),
+                error: Some(error),
+            },
+        }
+    }
+
+    /// Every paired node with its rigs, checked in parallel.
+    pub async fn list(&self) -> Vec<NodeView> {
+        let nodes = self.nodes().await;
+        join_all(nodes.iter().map(|node| self.view(node))).await
+    }
+
+    /// Checks the node answers with this token, then remembers it. Re-pairing a known URL keeps its id.
+    pub async fn pair(&self, url: &str, token: Option<&str>) -> Result<NodeView, String> {
+        let (url, token) = parse_node_link(url, token)?;
+        let health = self.health(&url).await?;
+        if health.role.as_deref() == Some("server") {
+            return Err(format!(
+                "{url} is a Mission Control server, not a rig node. Pair the rig PC's node link instead."
+            ));
+        }
+        let res = self
+            .http
+            .get(format!("{url}/api/observatory/config"))
+            .bearer_auth(&token)
+            .timeout(NODE_TIMEOUT)
+            .send()
+            .await
+            .map_err(|e| format!("Could not reach {url}: {e}"))?;
+        if res.status() == reqwest::StatusCode::UNAUTHORIZED {
+            return Err("The node rejected that token. Run `mission-control-node pair` on the rig PC for a fresh link.".into());
+        }
+        if !res.status().is_success() {
+            return Err(format!("{url} answered HTTP {}.", res.status()));
+        }
+
+        let mut config = self.config.write().await;
+        let node = match config.nodes.iter_mut().find(|n| n.url == url) {
+            Some(existing) => {
+                existing.token = token;
+                existing.clone()
+            }
+            None => {
+                let node = PairedNode {
+                    id: Uuid::new_v4().simple().to_string()[..8].to_string(),
+                    url: url.clone(),
+                    token,
+                };
+                config.nodes.push(node.clone());
+                node
+            }
+        };
+        save_server_config(&self.base_dir, &config).await?;
+        drop(config);
+        Ok(NodeView {
+            id: node.id,
+            url: node.url,
+            reachable: true,
+            version: Some(health.version),
+            rigs: health.rigs,
+            error: None,
+        })
+    }
+
+    pub async fn forget(&self, id: &str) -> Result<bool, String> {
+        let mut config = self.config.write().await;
+        let before = config.nodes.len();
+        config.nodes.retain(|n| n.id != id);
+        if config.nodes.len() == before {
+            return Ok(false);
+        }
+        save_server_config(&self.base_dir, &config).await?;
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_pairing_links_and_bare_urls() {
+        assert_eq!(
+            parse_node_link("http://rig:3790/#token=abc", None).unwrap(),
+            ("http://rig:3790".to_string(), "abc".to_string())
+        );
+        assert_eq!(
+            parse_node_link("http://rig:3790/", Some(" xyz ")).unwrap(),
+            ("http://rig:3790".to_string(), "xyz".to_string())
+        );
+        assert!(parse_node_link("http://rig:3790", None).is_err());
+        assert!(parse_node_link("rig:3790#token=a", None).is_err());
+    }
+}

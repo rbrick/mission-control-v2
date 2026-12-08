@@ -1,26 +1,25 @@
-/** A paired node: one rig PC's server, reached by its URL and pairing token. */
-export interface SavedNodeConnection {
+/** The Mission Control server this app is paired with. */
+export interface SavedServerConnection {
   readonly baseUrl: string;
   readonly token: string;
 }
 
-/** Every paired node plus the one being driven right now. */
-export interface SavedFleet {
-  readonly nodes: ReadonlyArray<SavedNodeConnection>;
-  readonly activeBaseUrl: string | null;
-  /** The rig last picked on the active node; absent means the node's default rig. */
-  readonly activeRigId?: string | undefined;
+/** The paired server, and the rig last picked on it (`nodeId` is the rig PC that runs it). */
+export interface SavedSession {
+  readonly server: SavedServerConnection | null;
+  readonly nodeId?: string | undefined;
+  readonly rigId?: string | undefined;
 }
 
-export const EMPTY_FLEET: SavedFleet = { nodes: [], activeBaseUrl: null };
+export const EMPTY_SESSION: SavedSession = { server: null };
 
-export function normalizeNode(node: SavedNodeConnection): SavedNodeConnection {
-  return { baseUrl: node.baseUrl.trim().replace(/\/+$/, ""), token: node.token.trim() };
+export function normalizeServer(server: SavedServerConnection): SavedServerConnection {
+  return { baseUrl: server.baseUrl.trim().replace(/\/+$/, ""), token: server.token.trim() };
 }
 
-function isNode(value: unknown): value is SavedNodeConnection {
+function isServer(value: unknown): value is SavedServerConnection {
   if (typeof value !== "object" || value === null) return false;
-  const { baseUrl, token } = value as Partial<SavedNodeConnection>;
+  const { baseUrl, token } = value as Partial<SavedServerConnection>;
   return (
     typeof baseUrl === "string" &&
     baseUrl.trim() !== "" &&
@@ -29,59 +28,29 @@ function isNode(value: unknown): value is SavedNodeConnection {
   );
 }
 
-/** Reads the stored fleet, upgrading the single connection older builds saved. */
-export function parseFleet(raw: string | null, legacyRaw: string | null): SavedFleet {
+const text = (value: unknown) => (typeof value === "string" && value !== "" ? value : undefined);
+
+/** Reads the stored session; anything unreadable starts over at the connect screen. */
+export function parseSession(raw: string | null): SavedSession {
+  if (!raw) return EMPTY_SESSION;
   try {
-    if (raw) {
-      const parsed = JSON.parse(raw) as {
-        nodes?: unknown;
-        activeBaseUrl?: unknown;
-        activeRigId?: unknown;
-      };
-      const nodes = Array.isArray(parsed.nodes) ? parsed.nodes.filter(isNode).map(normalizeNode) : [];
-      const active =
-        typeof parsed.activeBaseUrl === "string" &&
-        nodes.some((node) => node.baseUrl === parsed.activeBaseUrl)
-          ? parsed.activeBaseUrl
-          : (nodes[0]?.baseUrl ?? null);
-      const keepRig = active === parsed.activeBaseUrl && typeof parsed.activeRigId === "string";
-      return keepRig
-        ? { nodes, activeBaseUrl: active, activeRigId: parsed.activeRigId as string }
-        : { nodes, activeBaseUrl: active };
-    }
-    if (legacyRaw) {
-      const legacy: unknown = JSON.parse(legacyRaw);
-      if (isNode(legacy)) {
-        const node = normalizeNode(legacy);
-        return { nodes: [node], activeBaseUrl: node.baseUrl };
-      }
-    }
+    const parsed = JSON.parse(raw) as { server?: unknown; nodeId?: unknown; rigId?: unknown };
+    if (!isServer(parsed.server)) return EMPTY_SESSION;
+    const nodeId = text(parsed.nodeId);
+    const rigId = nodeId ? text(parsed.rigId) : undefined;
+    return { server: normalizeServer(parsed.server), nodeId, rigId };
   } catch {
-    // Corrupt storage starts an empty fleet rather than crashing the app.
+    return EMPTY_SESSION;
   }
-  return EMPTY_FLEET;
 }
 
-/** Adds a node (or refreshes its token when re-paired) and makes it active. */
-export function addNode(fleet: SavedFleet, node: SavedNodeConnection): SavedFleet {
-  const clean = normalizeNode(node);
-  const exists = fleet.nodes.some((entry) => entry.baseUrl === clean.baseUrl);
-  return {
-    nodes: exists
-      ? fleet.nodes.map((entry) => (entry.baseUrl === clean.baseUrl ? clean : entry))
-      : [...fleet.nodes, clean],
-    activeBaseUrl: clean.baseUrl,
-  };
+/** The fleet-wide name agents use for a rig: `nodeId/rigId`, or just the node while it has none. */
+export function fleetRigKey(nodeId: string | undefined, rigId: string | undefined): string | undefined {
+  if (!nodeId) return undefined;
+  return rigId ? `${nodeId}/${rigId}` : nodeId;
 }
 
-/** Forgets a node; removing the active one falls back to the first that remains. */
-export function removeNode(fleet: SavedFleet, baseUrl: string): SavedFleet {
-  const nodes = fleet.nodes.filter((node) => node.baseUrl !== baseUrl);
-  if (fleet.activeBaseUrl !== baseUrl) return { ...fleet, nodes };
-  return { nodes, activeBaseUrl: nodes[0]?.baseUrl ?? null };
-}
-
-/** A short label for a node: its host, without the default port. */
+/** A short label for a rig PC: its host, without the default node port. */
 export function nodeLabel(baseUrl: string): string {
   try {
     const url = new URL(baseUrl);

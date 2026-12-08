@@ -4,7 +4,7 @@
 #   powershell -ExecutionPolicy Bypass -File .\install-node.ps1
 #
 # Re-run to update. Data lives in %USERPROFILE%\.mission-control and the service runs hidden on
-# port 3790. Pass -Open to launch the embedded web UI after setup, or -Uninstall to remove.
+# port 3790. Pass -Uninstall to remove.
 
 param(
   [int]$Port = 3790,
@@ -18,7 +18,6 @@ param(
   [switch]$FromSource,
   [switch]$SkipCameraInstall,
   [switch]$NoAutoStart,
-  [switch]$Open,
   [switch]$Uninstall,
   [switch]$PurgeData
 )
@@ -186,7 +185,7 @@ if (-not $InstalledPayload -and -not $FromSource) {
   }
 }
 
-# 3. Source build fallback (requires Git, Cargo/Rust toolchain, and Node/pnpm to export embedded web assets)
+# 3. Source build fallback (requires Git and the Cargo/Rust toolchain)
 if (-not $InstalledPayload) {
   if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
     Write-Step "Checking Git"
@@ -195,10 +194,6 @@ if (-not $InstalledPayload) {
   }
   if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
     throw "Rust toolchain (cargo) is required for -FromSource builds. Install from https://rustup.rs/ or provide a prebuilt release binary."
-  }
-  if (-not (Get-Command pnpm -ErrorAction SilentlyContinue)) {
-    Invoke-Checked corepack @("enable")
-    Update-SessionPath
   }
 
   Write-Step "Fetching $Branch into $SourceDir"
@@ -212,11 +207,7 @@ if (-not $InstalledPayload) {
 
   Push-Location $SourceDir
   try {
-    Write-Step "Building embedded Mission Control Node binary from source"
-    $env:EXPO_NO_TYPESCRIPT_SETUP = "1"
-    $env:MISSION_CONTROL_EMBED_WEB = "1"
-    Invoke-Checked pnpm @("install")
-    Invoke-Checked pnpm @("run", "build:web")
+    Write-Step "Building Mission Control Node from source"
     Invoke-Checked cargo @("build", "--release", "-p", "mission-control-node")
   } finally {
     Pop-Location
@@ -271,8 +262,6 @@ shell.Run """$EscapedCmd""", 0, False
 Write-Step "Scanning for NINA, ASCOM Alpaca, and INDI"
 Invoke-Checked $ServerExe @("setup", "--port", "$Port", "--base-dir", $BaseDir)
 
-$Token = (& $ServerExe token --base-dir $BaseDir).Trim()
-$EncodedToken = [Uri]::EscapeDataString($Token)
 
 if ($NoAutoStart) {
   Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
@@ -305,31 +294,13 @@ if ($NoAutoStart) {
   }
 }
 
-$TailscaleIp = $null
-if (Get-Command tailscale -ErrorAction SilentlyContinue) {
-  try {
-    $TailscaleIp = (& tailscale ip -4 2>$null | Select-Object -First 1).Trim()
-  } catch {}
-}
-$LanIp = (Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-  Where-Object { $_.IPAddress -notmatch "^(127\.|169\.254\.|100\.)" -and $_.InterfaceAlias -notmatch "Loopback|vEthernet" } |
-  Select-Object -First 1 -ExpandProperty IPAddress)
-
-$AdvertisedHost = if ($TailscaleIp) { $TailscaleIp } elseif ($LanIp) { $LanIp } else { "127.0.0.1" }
-$LocalConnectUrl = "http://127.0.0.1:${Port}/#token=${EncodedToken}"
-$RemoteConnectUrl = "http://${AdvertisedHost}:${Port}/#token=${EncodedToken}"
-
-if ($Open) {
-  Start-Process $LocalConnectUrl
-}
-
 Write-Host @"
 
-Done.
-  - Open locally (one-click):  $LocalConnectUrl
-  - Open on LAN/Tailscale:     $RemoteConnectUrl
-  - Health check:              http://127.0.0.1:$Port/health
-  - Bearer token:              $Token
-  - CLI command:               mission-control-node pair --open
-  - Config & logs:             $BaseDir
+Done. Pair this rig PC with your Mission Control server: paste one of the links below
+under Rigs -> Pair rig PC in the app, or run mission-control-server add-node <link>.
+"@ -ForegroundColor Green
+& $ServerExe pair --port $Port --base-dir $BaseDir
+Write-Host @"
+  - Health check:   http://127.0.0.1:$Port/health
+  - Config & logs:  $BaseDir
 "@ -ForegroundColor Green

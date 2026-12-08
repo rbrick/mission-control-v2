@@ -208,7 +208,7 @@ export function AgentChat({
   readonly providerName: string | undefined;
   readonly draft: { readonly text: string; readonly nonce: number } | undefined;
 }) {
-  const { client, activeRigId } = useNode();
+  const { server: client, activeRigKey } = useNode();
   const [messages, setMessages] = React.useState<ReadonlyArray<ChatMessage>>([]);
   const [sessionId, setSessionId] = React.useState<string | undefined>(undefined);
   const [input, setInput] = React.useState("");
@@ -262,7 +262,7 @@ export function AgentChat({
         {
           provider,
           prompt,
-          ...(activeRigId ? { rigId: activeRigId } : {}),
+          ...(activeRigKey ? { rigId: activeRigKey } : {}),
           ...(sessionId ? { sessionId } : history.length > 0 ? { history } : {}),
         },
         (event) => {

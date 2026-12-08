@@ -1,64 +1,69 @@
 # Mission Control v2
 
-Standalone Rust observatory control node (single self-contained executable with embedded web UI) and universal React Native frontend (Web, iOS, and Android) supporting **NINA**, **ASCOM Alpaca**, and **INDI**, live H.264 pier camera streaming, deep-sky target planning, and local-machine AI agent login + MCP tool access.
+Rust observatory control (a thin rig node per rig PC plus a Mission Control server that serves the web UI, runs agents and reaches every rig) and a universal React Native frontend (Web, iOS, and Android) supporting **NINA**, **ASCOM Alpaca**, and **INDI**, live H.264 pier camera streaming, deep-sky target planning, and local-machine AI agent login + MCP tool access.
 
 ## Architecture
 
-Run one **node** on each rig PC. The node is the go-between for that PC's rig software (NINA, ASCOM Alpaca, INDI) and reports its rigs over the network. The **app** pairs with as many nodes as you have; its header lists every rig on every paired rig PC, and picking one drives that rig wherever it runs.
+Mission Control has two servers and one app:
 
-- **`crates/node`** (`mission-control-node`) — Self-contained Rust binary (Axum HTTP/WebSocket + MCP server) embedding the built Expo web UI (`MISSION_CONTROL_EMBED_WEB=1`). Exposes multi-provider rig drivers (**NINA Advanced API v2**, **ASCOM Alpaca REST v1**, **INDI XML-over-TCP**), zero-config local discovery, deep-sky catalog & night planner, RTSP/RTP H.264 pier camera streamer, and local agent CLI login/prompt bridge. Requires **zero Node.js runtime** to run.
-- **`apps/app`** (`@mission-control/app`) — Single consolidated Expo / React Native universal app targeting **Web, iOS, and Android**, styled with **Tailwind CSS v4 (Uniwind)** and **shadcn/ui** components (`@rn-primitives/*`, `class-variance-authority`, `lucide-react-native`).
-- **`packages/protocol`** (`@mission-control/protocol`) — Shared TypeScript/Effect Schemas, fMP4 muxer, camera WebSocket helper, and typed Fetch API client used by `@mission-control/app`.
+- **Rig node** (`crates/node`, `mission-control-node`, port `3790`) — runs on each rig PC. It's a thin layer between that PC's observatory software (**NINA Advanced API v2**, **ASCOM Alpaca REST v1**, **INDI XML-over-TCP**) and the network: zero-config discovery, rig status and control, deep-sky catalog & night planner, the RTSP/RTP H.264 pier camera stream, and per-rig MCP tools. It has no web UI.
+- **Mission Control server** (`crates/server`, `mission-control-server`, port `3780`) — runs on your desktop or homelab. It owns auth, pairs with your rig nodes and relays the app's requests to them, runs agent CLIs (Claude, Codex, OpenCode, Gemini) with fleet-wide MCP tools, and serves the embedded web UI.
+- **App** (`apps/app`, `@mission-control/app`) — Expo / React Native for **Web, iOS, and Android** (Tailwind CSS v4 via Uniwind, shadcn/ui components). Every client connects to the Mission Control server only; the header lists every rig on every paired rig PC.
+- **`packages/protocol`** (`@mission-control/protocol`) — shared TypeScript/Effect Schemas, fMP4 muxer, camera WebSocket helper, and the typed server and rig clients.
 
-## Easy Node Setup & Install
+Setup is two steps: run `mission-control-server` and open the link it prints, then in the app choose **Pair rig PC** and paste the link from `mission-control-node pair` on each rig PC (or run `mission-control-server add-node <link>`).
 
-### Option 1: GitHub Releases & Windows Installers (Recommended — Zero Build Tools)
+## Install
 
-GitHub Actions automatically builds and publishes every push to `main` and `v*` tag to [GitHub Releases](https://github.com/rbrick/mission-control-v2/releases/latest):
+### GitHub Releases (recommended, no build tools)
 
-- **Windows Installer Wizard:** run **`mission-control-node-windows-x64-setup.exe`** (interactive setup with auto-detection, background auto-start, `PATH` integration, Start Menu shortcuts, and one-click web launch).
-- **Windows MSI:** run **`mission-control-node-windows-x64.msi`** (per-user silent/enterprise-friendly MSI installing `mission-control-node.exe` to `%LOCALAPPDATA%\Programs\Mission Control Node`, adding `PATH`, and registering sign-in background startup).
-- **Android app:** `mission-control-android-arm64.apk` — sideload it, then paste your node's pairing link (from `mission-control-node pair`) into the connect screen. (iOS builds need an Apple developer account and aren't published yet.)
-- **Standalone Binaries / Archives:** grab `mission-control-node-windows-x64.zip`, `mission-control-node-linux-x64.tar.gz`, `mission-control-node-linux-arm64.tar.gz`, or `mission-control-node-macos-arm64.tar.gz` — extract and run `start-node.cmd` / `./start-node.sh`, or run the single executable directly with zero Node.js runtime.
+GitHub Actions builds and publishes every push to `main` and `v*` tag to [GitHub Releases](https://github.com/rbrick/mission-control-v2/releases/latest):
+
+- **Mission Control server:** `mission-control-server-{windows-x64.zip,linux-x64.tar.gz,linux-arm64.tar.gz,macos-arm64.tar.gz}` (or the bare executables). Extract and run `start-server.cmd` / `./start-server.sh`; it prints a one-click `#token=` link for this computer, your LAN and Tailscale.
+- **Rig node, Windows installer:** `mission-control-node-windows-x64-setup.exe` (interactive, with auto-detection, sign-in auto-start, `PATH` and a Start Menu shortcut that shows the pairing link) or `mission-control-node-windows-x64.msi` (per-user, installs to `%LOCALAPPDATA%\Programs\Mission Control Node`).
+- **Rig node, archives:** `mission-control-node-{windows-x64.zip,linux-x64.tar.gz,linux-arm64.tar.gz,macos-arm64.tar.gz}` — extract and run `start-node.cmd` / `./start-node.sh`.
+- **Android app:** `mission-control-android-arm64.apk` — sideload it, then paste your server's link into the connect screen. (iOS builds aren't published yet.)
 
 ### Updating
 
-An installed node updates itself from the latest release, verifying the download against `SHA256SUMS.txt` before swapping the executable:
+Both binaries update themselves from the latest release, verifying the download against `SHA256SUMS.txt` before swapping the executable:
 
 ```bash
-mission-control-node update --check   # report only
-mission-control-node update           # install, then restart the node
+mission-control-node update --check     # report only
+mission-control-node update             # install, then restart the node
+mission-control-server update           # same for the server
 ```
 
 While this repository is private, set `GH_TOKEN` (or `GITHUB_TOKEN`, or pass `--token`) to a token that can read it.
 
-### Option 2: Background Service Installer
+### Rig node background service installer
 
-Installs `mission-control-node` to your user bin directory (`%LOCALAPPDATA%\mission-control-node\bin` on Windows or `~/.local/bin` on Linux/macOS), registers a hidden auto-start service on port `3790`, runs auto-detection (`setup`), and prints your one-click local & LAN/Tailscale connect URLs:
+Installs `mission-control-node` to your user bin directory (`%LOCALAPPDATA%\mission-control-node\bin` on Windows or `~/.local/bin` on Linux/macOS), registers a hidden auto-start service on port `3790`, runs auto-detection (`setup`), and prints the links that pair it with your Mission Control server:
 
 - **Windows (PowerShell):**
   ```powershell
-  powershell -ExecutionPolicy Bypass -File .\scripts\install-node.ps1 -Open
+  powershell -ExecutionPolicy Bypass -File .\scripts\install-node.ps1
   # Remove later:
   powershell -ExecutionPolicy Bypass -File .\scripts\install-node.ps1 -Uninstall
   ```
 - **Linux / Raspberry Pi / macOS:**
   ```bash
-  ./scripts/install-node.sh --open
+  ./scripts/install-node.sh
   # Remove later:
   ./scripts/install-node.sh --uninstall
   ```
 
 Both installers automatically prefer an adjacent binary or GitHub release asset before falling back to a source build (`-FromSource` / `--from-source`).
 
-## Auto-Detection & One-Click Connect
+## Auto-Detection & Pairing
 
-- **Zero-config discovery:** On first start (`serve` with no configured rigs unless `--no-auto-detect` is passed) or via `mission-control-node setup`, Mission Control automatically scans for:
+- **Zero-config discovery:** On first start (`serve` with no configured rigs unless `--no-auto-detect` is passed) or via `mission-control-node setup`, the node scans for:
   - Running NINA Advanced API v2 instances (`1888–1891` + configured ports in `%LOCALAPPDATA%\NINA\NINA.exe_Url_*\user.config`),
   - Installed `NINA.exe`, `.profile` files (ordered most-recently-used), and whether the **Advanced API** plugin is installed in `%LOCALAPPDATA%\NINA\Plugins`,
   - ASCOM Alpaca servers (UDP broadcast on port `32227` + localhost `11111`/`32323`),
   - Local INDI TCP servers (`7624`).
-- **One-click Web App links:** `mission-control-node serve` and `mission-control-node pair --open` print `#token=` fragment URLs for localhost, LAN, and Tailscale. Opening or pasting a link automatically connects and strips `#token=` from the browser URL bar. To add another rig PC, open the rig switcher in the header and choose **Pair rig PC**.
+- **Connecting:** `mission-control-server serve` and `mission-control-server pair` print `#token=` links for localhost, LAN, and Tailscale (`serve --open` opens one). Opening or pasting a link connects and strips the token from the URL bar.
+- **Pairing rig PCs:** `mission-control-node pair` prints the rig PC's link. Paste it under **Pair rig PC** in the app, or run `mission-control-server add-node <link>`. The server keeps each node's token; clients never see it.
 
 ## Development Quickstart
 
@@ -69,22 +74,24 @@ pnpm install
 ### Build & Run Locally
 
 ```bash
-pnpm run test:node    # Run Rust unit + integration tests (cargo test)
-pnpm run dev:node     # Build and run Rust node from source
-pnpm run dev:web      # Expo Web dev server
-pnpm run dev:app      # Expo Go / Dev Client (iOS & Android)
-pnpm run build        # Export Expo web UI + compile embedded Rust node binary
-pnpm run package:node # Package standalone single-binary bundle in dist-release/
+pnpm run test:rust      # Rust unit + integration tests for both crates
+pnpm run dev:node       # Build and run the rig node from source
+pnpm run dev:server     # Build and run the server, serving apps/app/dist
+pnpm run dev:web        # Expo Web dev server
+pnpm run dev:app        # Expo Go / Dev Client (iOS & Android)
+pnpm run build          # Rig node + server with the embedded web UI
+pnpm run package:node   # Package the rig node bundle in dist-release/
+pnpm run package:server # Package the server bundle (exports the web UI first)
 ```
 
-On Windows hosts without a native MSVC linker, pass `--wsl` to package via WSL Ubuntu (`node scripts/package-node.mjs --wsl`).
+On Windows hosts without a native MSVC linker, pass `--wsl` to package via WSL Ubuntu (`node scripts/package-node.mjs --package server --wsl`).
 
 ### Verify & Test
 
 ```bash
 pnpm run typecheck
 pnpm run test
-pnpm run test:node
+pnpm run test:rust
 ```
 
 ## Supported Observatory Providers
@@ -97,10 +104,10 @@ pnpm run test:node
 
 ## Local Agent Login & MCP
 
-`crates/node` inspects locally installed agent CLIs (`claude`, `codex`, `opencode`, `gemini`) passively on the host machine without storing external cloud credentials:
+The Mission Control server inspects locally installed agent CLIs (`claude`, `codex`, `opencode`, `gemini`) passively on its host without storing external cloud credentials:
 
 - **Sign in** triggers the provider's official local login CLI (e.g. `claude auth login`, `codex login`, `opencode auth login`) and streams any browser OAuth URL to the UI.
-- **Observatory Assistant** prompts use `--mcp-config` pointing back at `http://127.0.0.1:<port>/mcp` with the node's Bearer token so the agent can call `mc_observatory_*` tools directly (including `mc_observatory_discover`).
+- **Observatory Assistant** prompts use `--mcp-config` pointing back at the server's `/mcp` with its Bearer token. The agent gets every node's `mc_observatory_*` tools plus `mc_fleet_rigs`; tools act on the rig open in the app unless the agent passes another `nodeId/rigId`.
 - **Replies stream** as the agent writes them, with a note when it is using an observatory tool; **Stop** ends the turn and the CLI.
 - **Target cards in chat:** `mc_observatory_targets` returns an `mc-targets` block that the app shows as sky-preview cards with Frame, Slew, and Image this.
 - **Conversations** continue across turns: Claude resumes its own session by id, and the other CLIs receive the earlier turns as a transcript.

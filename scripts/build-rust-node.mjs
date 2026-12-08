@@ -36,6 +36,7 @@ const dashDashIdx = rawArgs.indexOf("--");
 const flagArgs = dashDashIdx === -1 ? rawArgs : rawArgs.slice(0, dashDashIdx);
 const passThroughArgs = dashDashIdx === -1 ? [] : rawArgs.slice(dashDashIdx + 1);
 
+let pkg = "node";
 let release = false;
 let embedWeb = false;
 let runTests = false;
@@ -48,7 +49,12 @@ let webDist = NodePath.join(rootDir, "apps", "app", "dist");
 
 for (let i = 0; i < flagArgs.length; i += 1) {
   const flag = flagArgs[i];
-  if (flag === "--release") {
+  if (flag === "--package" && flagArgs[i + 1]) {
+    pkg = flagArgs[i + 1];
+    i += 1;
+  } else if (flag.startsWith("--package=")) {
+    pkg = flag.slice("--package=".length);
+  } else if (flag === "--release") {
     release = true;
   } else if (flag === "--embed-web") {
     embedWeb = true;
@@ -80,6 +86,14 @@ for (let i = 0; i < flagArgs.length; i += 1) {
   }
 }
 
+if (pkg !== "node" && pkg !== "server") {
+  throw new Error(`--package must be node or server, got: ${pkg}`);
+}
+if (embedWeb && pkg !== "server") {
+  throw new Error("--embed-web only applies to --package server (the node has no web UI).");
+}
+const crate = `mission-control-${pkg}`;
+
 if (embedWeb && !NodeFS.existsSync(NodePath.join(webDist, "index.html"))) {
   throw new Error(
     `--embed-web requires built web UI at ${webDist} (run 'pnpm run build:web' first).`,
@@ -90,7 +104,7 @@ const useWsl = forceWsl || (process.platform === "win32" && !hasNativeCargo());
 const isWindowsArtifact = target
   ? target.includes("windows")
   : !useWsl && process.platform === "win32";
-const binName = isWindowsArtifact ? "mission-control-node.exe" : "mission-control-node";
+const binName = isWindowsArtifact ? `${crate}.exe` : crate;
 const profileDir = release ? "release" : "debug";
 
 if (useWsl) {
@@ -109,18 +123,18 @@ if (useWsl) {
   }
 
   if (checkWindows) {
-    lines.push("cargo check -p mission-control-node --target x86_64-pc-windows-msvc");
+    lines.push("cargo check --workspace --all-targets --target x86_64-pc-windows-msvc");
   } else if (runTests) {
     const extra = passThroughArgs.map(shellQuote).join(" ");
-    lines.push(`cargo test -p mission-control-node${extra ? ` ${extra}` : ""}`);
+    lines.push(`cargo test --workspace${extra ? ` ${extra}` : ""}`);
   } else if (runBinary) {
     const relFlag = release ? " --release" : "";
     const extra = passThroughArgs.map(shellQuote).join(" ");
-    lines.push(`cargo run -p mission-control-node${relFlag} -- ${extra}`);
+    lines.push(`cargo run -p ${crate}${relFlag} -- ${extra}`);
   } else {
     const relFlag = release ? " --release" : "";
     const targetFlag = target ? ` --target ${shellQuote(target)}` : "";
-    lines.push(`cargo build -p mission-control-node${relFlag}${targetFlag}`);
+    lines.push(`cargo build -p ${crate}${relFlag}${targetFlag}`);
     if (outPath) {
       const resolvedOut = toWslPath(NodePath.resolve(rootDir, outPath));
       const relBin = target ? `${target}/${profileDir}/${binName}` : `${profileDir}/${binName}`;
@@ -166,16 +180,16 @@ if (useWsl) {
   };
 
   if (checkWindows) {
-    runCargo(["check", "-p", "mission-control-node", "--target", "x86_64-pc-windows-msvc"]);
+    runCargo(["check", "--workspace", "--all-targets", "--target", "x86_64-pc-windows-msvc"]);
   } else if (runTests) {
-    runCargo(["test", "-p", "mission-control-node", ...passThroughArgs]);
+    runCargo(["test", "--workspace", ...passThroughArgs]);
   } else if (runBinary) {
-    const args = ["run", "-p", "mission-control-node"];
+    const args = ["run", "-p", crate];
     if (release) args.push("--release");
     args.push("--", ...passThroughArgs);
     runCargo(args);
   } else {
-    const args = ["build", "-p", "mission-control-node"];
+    const args = ["build", "-p", crate];
     if (release) args.push("--release");
     if (target) args.push("--target", target);
     runCargo(args);

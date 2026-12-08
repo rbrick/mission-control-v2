@@ -1,11 +1,8 @@
 use std::path::PathBuf;
-use std::process::Stdio;
 use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand};
-use tokio::sync::RwLock;
 
-use mission_control_node::agents::{AgentService, GetServerUrlFn, GetTokenFn};
 use mission_control_node::config::{
     config_file_path, default_node_dir, load_node_config, rotate_node_token, NodeServerConfig,
 };
@@ -16,13 +13,12 @@ use mission_control_node::discovery::{
 use mission_control_node::server::{start_node_http_server, ServerOptions};
 use mission_control_node::service::RigService;
 use mission_control_node::types::{ObservatoryDiscoveryReport, RigConfig};
-use mission_control_node::EMBEDDED_WEB_ASSETS;
 
 #[derive(Parser, Debug)]
 #[command(
     name = "mission-control-node",
     version,
-    about = "Standalone Mission Control observatory control node",
+    about = "Mission Control rig node: bridges this PC's observatory software to your Mission Control server",
     args_conflicts_with_subcommands = true
 )]
 struct Cli {
@@ -41,14 +37,12 @@ enum Commands {
     Setup(SetupArgs),
     /// Scan local NINA, ASCOM Alpaca, and INDI servers without saving
     Discover(DiscoverArgs),
-    /// Print one-click #token= connect URLs for this node
+    /// Print the links that pair this rig PC with a Mission Control server
     Pair(PairArgs),
     /// Print or rotate the node bearer token
     Token(TokenArgs),
     /// Query status from a running node server
     Status(StatusArgs),
-    /// Inspect local AI agent CLIs
-    Agents(BaseDirArgs),
     /// Download and install the latest release in place of this executable
     Update(UpdateArgs),
 }
@@ -66,12 +60,6 @@ struct UpdateArgs {
 }
 
 #[derive(Args, Debug, Clone)]
-struct BaseDirArgs {
-    #[arg(long, env = "MISSION_CONTROL_DIR", value_name = "DIR")]
-    base_dir: Option<PathBuf>,
-}
-
-#[derive(Args, Debug, Clone)]
 struct ServeArgs {
     #[arg(long, env = "MISSION_CONTROL_PORT", default_value_t = 3790)]
     port: u16,
@@ -79,12 +67,8 @@ struct ServeArgs {
     host: String,
     #[arg(long, env = "MISSION_CONTROL_DIR", value_name = "DIR")]
     base_dir: Option<PathBuf>,
-    #[arg(long, env = "MISSION_CONTROL_WEB_DIR", value_name = "DIR")]
-    web_dir: Option<PathBuf>,
     #[arg(long)]
     no_auto_detect: bool,
-    #[arg(long)]
-    open: bool,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -115,8 +99,6 @@ struct PairArgs {
     port: u16,
     #[arg(long, env = "MISSION_CONTROL_HOST", default_value = "0.0.0.0")]
     host: String,
-    #[arg(long)]
-    open: bool,
     #[arg(long, env = "MISSION_CONTROL_DIR", value_name = "DIR")]
     base_dir: Option<PathBuf>,
 }
@@ -137,38 +119,6 @@ struct StatusArgs {
     port: u16,
     #[arg(long, env = "MISSION_CONTROL_DIR", value_name = "DIR")]
     base_dir: Option<PathBuf>,
-}
-
-fn open_url_in_browser(url: &str) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new("cmd.exe")
-            .args(["/c", "start", "", url])
-            .creation_flags(0x08000000)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open")
-            .arg(url)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let _ = std::process::Command::new("xdg-open")
-            .arg(url)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-    }
 }
 
 async fn read_existing_rigs_read_only(base_dir: &std::path::Path) -> Vec<RigConfig> {
@@ -233,34 +183,12 @@ fn print_discovery_human(report: &ObservatoryDiscoveryReport) {
 }
 
 fn print_connect_urls(urls: &ConnectUrls, token: &str) {
-    println!("One-click Web App URL: {}", urls.local_url);
+    println!("Pair this rig PC with your Mission Control server (Rigs -> Pair rig PC) using one of:");
+    println!("  This machine:  {}", urls.local_url);
     for remote in &urls.remote_urls {
-        println!("{} Connect URL:   {}", remote.label, remote.url);
+        println!("  {}:  {}", remote.label, remote.url);
     }
-    println!("Bearer token:          {token}");
-}
-
-async fn resolve_default_web_dir() -> Option<PathBuf> {
-    let mut candidates = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            candidates.push(parent.join("web"));
-            candidates.push(parent.join("..").join("web"));
-        }
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join("web"));
-        candidates.push(cwd.join("apps").join("app").join("dist"));
-    }
-    for candidate in candidates {
-        if tokio::fs::metadata(candidate.join("index.html"))
-            .await
-            .is_ok_and(|m| m.is_file())
-        {
-            return Some(candidate);
-        }
-    }
-    None
+    println!("Bearer token:    {token}");
 }
 
 async fn wait_for_shutdown_signal() {
@@ -285,21 +213,6 @@ async fn wait_for_shutdown_signal() {
 
 async fn run_serve(args: ServeArgs) -> Result<(), String> {
     let base_dir = args.base_dir.unwrap_or_else(default_node_dir);
-    let explicit_web_dir = args.web_dir.map(|p| {
-        if p.is_absolute() {
-            p
-        } else {
-            std::env::current_dir().map(|cwd| cwd.join(&p)).unwrap_or(p)
-        }
-    });
-    let web_dir = if explicit_web_dir.is_some() {
-        explicit_web_dir
-    } else if !EMBEDDED_WEB_ASSETS.is_empty() {
-        None
-    } else {
-        resolve_default_web_dir().await
-    };
-
     let mut config = load_node_config(&base_dir).await?;
     let rig = Arc::new(RigService::new(base_dir.clone(), None));
     let mut first_boot_warnings = Vec::new();
@@ -315,48 +228,20 @@ async fn run_serve(args: ServeArgs) -> Result<(), String> {
         }
     }
 
-    let initial_url = format!(
-        "http://127.0.0.1:{}",
-        if args.port == 0 { 3790 } else { args.port }
-    );
-    let shared_url = Arc::new(RwLock::new(initial_url));
-    let url_for_agents = Arc::clone(&shared_url);
-    let get_server_url: GetServerUrlFn = Arc::new(move || {
-        url_for_agents
-            .try_read()
-            .map(|g| g.clone())
-            .unwrap_or_else(|_| "http://127.0.0.1:3790".to_string())
-    });
-
-    let rig_for_tokens = Arc::clone(&rig);
-    let get_token: GetTokenFn = Arc::new(move || {
-        let rig = Arc::clone(&rig_for_tokens);
-        Box::pin(async move { rig.get_config().await.map(|c| c.token) })
-    });
-
-    let agents = Arc::new(AgentService::new(base_dir.clone(), get_server_url, get_token));
     let mut started = start_node_http_server(ServerOptions {
         rig: Arc::clone(&rig),
-        agents: Some(Arc::clone(&agents)),
         port: args.port,
         host: args.host.clone(),
-        web_dir: web_dir.clone(),
     })
     .await?;
 
-    *shared_url.write().await = started.url.clone();
     let urls = build_connect_urls(started.port, &args.host, &config.token);
 
     println!(
-        "Mission Control Node listening on {} (dir: {})",
+        "Mission Control rig node listening on {} (dir: {})",
         started.url,
         base_dir.display()
     );
-    if let Some(ref dir) = web_dir {
-        println!("Serving web app from:  {}", dir.display());
-    } else if !EMBEDDED_WEB_ASSETS.is_empty() {
-        println!("Serving web app from:  embedded binary");
-    }
     print_connect_urls(&urls, &config.token);
 
     if !first_boot_added.is_empty() {
@@ -372,18 +257,13 @@ async fn run_serve(args: ServeArgs) -> Result<(), String> {
         println!("Configured rigs:       {}", joined.join("; "));
     } else {
         println!(
-            "Configured rigs:       none (open Web UI -> Providers or run 'mission-control-node setup')"
+            "Configured rigs:       none (run 'mission-control-node setup', or add them from the Mission Control app)"
         );
     }
     for warning in &first_boot_warnings {
         println!("Warning: {warning}");
     }
-    if args.open {
-        open_url_in_browser(&urls.local_url);
-    }
-
     wait_for_shutdown_signal().await;
-    agents.dispose().await;
     started.close().await;
     rig.dispose().await;
     Ok(())
@@ -401,7 +281,7 @@ async fn run_cli() -> Result<(), String> {
                 .token
                 .or_else(|| std::env::var("GITHUB_TOKEN").ok())
                 .filter(|t| !t.trim().is_empty());
-            match run_update(&args.repo, token.as_deref(), args.check).await? {
+            match run_update("mission-control-node", &args.repo, token.as_deref(), args.check).await? {
                 UpdateOutcome::UpToDate { version } => {
                     println!("Mission Control Node {version} is up to date.");
                 }
@@ -487,9 +367,6 @@ async fn run_cli() -> Result<(), String> {
             let config = load_node_config(&base_dir).await?;
             let urls = build_connect_urls(args.port, &args.host, &config.token);
             print_connect_urls(&urls, &config.token);
-            if args.open {
-                open_url_in_browser(&urls.local_url);
-            }
             Ok(())
         }
         Commands::Token(args) => {
@@ -500,21 +377,6 @@ async fn run_cli() -> Result<(), String> {
                 load_node_config(&base_dir).await?
             };
             println!("{}", config.token);
-            Ok(())
-        }
-        Commands::Agents(args) => {
-            let base_dir = args.base_dir.unwrap_or_else(default_node_dir);
-            let url_fn: GetServerUrlFn = Arc::new(|| "http://127.0.0.1:3790".to_string());
-            let dir_clone = base_dir.clone();
-            let token_fn: GetTokenFn = Arc::new(move || {
-                let dir = dir_clone.clone();
-                Box::pin(async move { load_node_config(&dir).await.map(|c| c.token) })
-            });
-            let agents = AgentService::new(base_dir, url_fn, token_fn);
-            let providers = agents.list_providers().await;
-            let text = serde_json::to_string_pretty(&providers).map_err(|e| e.to_string())?;
-            println!("{text}");
-            agents.dispose().await;
             Ok(())
         }
         Commands::Status(args) => {

@@ -36,7 +36,7 @@ Source: "{#InstallerDir}\start-hidden.vbs"; DestDir: "{app}"; Flags: ignoreversi
 Source: "{#InstallerDir}\open-mission-control.vbs"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\Open Mission Control"; Filename: "wscript.exe"; Parameters: "//B //Nologo ""{app}\open-mission-control.vbs"""; WorkingDir: "{app}"
+Name: "{group}\Show Mission Control pairing link"; Filename: "wscript.exe"; Parameters: "//B //Nologo ""{app}\open-mission-control.vbs"""; WorkingDir: "{app}"
 Name: "{group}\Start Mission Control Node"; Filename: "wscript.exe"; Parameters: "//B //Nologo ""{app}\start-hidden.vbs"""; WorkingDir: "{app}"
 Name: "{group}\Uninstall Mission Control Node"; Filename: "{uninstallexe}"
 
@@ -46,7 +46,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 [Run]
 Filename: "{app}\mission-control-node.exe"; Parameters: "setup --port 3790"; Flags: runhidden waituntilterminated
 Filename: "wscript.exe"; Parameters: "//B //Nologo ""{app}\start-hidden.vbs"""; Flags: nowait
-Filename: "{app}\mission-control-node.exe"; Parameters: "pair --open"; Description: "Open Mission Control Web UI in browser"; Flags: runhidden nowait postinstall skipifsilent
+Filename: "wscript.exe"; Parameters: "//B //Nologo ""{app}\open-mission-control.vbs"""; Description: "Show the link that pairs this rig PC with Mission Control"; Flags: nowait postinstall skipifsilent
 
 [Code]
 procedure StopRunningNode;

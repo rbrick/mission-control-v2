@@ -1,30 +1,31 @@
 use std::collections::HashMap;
-use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use axum::body::{Body, Bytes};
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
-use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State, WebSocketUpgrade};
-use axum::http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode};
+use axum::extract::{DefaultBodyLimit, Query, State, WebSocketUpgrade};
+use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
-use crate::agents::AgentService;
 use crate::camera::h264::encode_observatory_camera_frame;
 use crate::config::is_valid_bearer_token;
-use crate::drivers::{DriverError, MountAction};
+use crate::drivers::MountAction;
+use crate::http::{
+    cors_middleware, driver_error_response, json_error, json_ok, parse_json_body,
+    parse_json_value_or_empty,
+};
 use crate::mcp::handle_mcp_request;
 use crate::service::{RigService, TargetsQueryParams};
 use crate::types::{
-    AgentPromptRequest, AgentProviderKind, ObservatoryCameraServerAction,
+    ObservatoryCameraServerAction,
     ObservatoryCameraStreamReady, ObservatoryEquipmentCommand, ObservatorySequence,
     ObservatorySequenceCommand, ObservatoryTargetKind, ObservatoryTargetSort, Target,
     OBSERVATORY_CAMERA_STREAM_PATH, OBSERVATORY_CAMERA_TIMESCALE,
@@ -35,10 +36,8 @@ const NODE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub struct ServerOptions {
     pub rig: Arc<RigService>,
-    pub agents: Option<Arc<AgentService>>,
     pub port: u16,
     pub host: String,
-    pub web_dir: Option<PathBuf>,
 }
 
 pub struct StartedNodeServer {
@@ -63,58 +62,6 @@ impl StartedNodeServer {
 #[derive(Clone)]
 struct AppState {
     rig: Arc<RigService>,
-    agents: Option<Arc<AgentService>>,
-    web_dir: Option<PathBuf>,
-    embedded_web: bool,
-}
-
-fn json_error(status: StatusCode, code: &str, detail: impl Into<String>) -> Response {
-    (
-        status,
-        [(header::CACHE_CONTROL, "no-store")],
-        Json(json!({
-            "error": code,
-            "detail": detail.into(),
-        })),
-    )
-        .into_response()
-}
-
-fn json_ok(value: impl serde::Serialize) -> Response {
-    (
-        StatusCode::OK,
-        [(header::CACHE_CONTROL, "no-store")],
-        Json(value),
-    )
-        .into_response()
-}
-
-fn driver_error_response(err: DriverError) -> Response {
-    let status = match err {
-        DriverError::NotConfigured { .. } | DriverError::Refused { .. } => StatusCode::BAD_REQUEST,
-        DriverError::Unreachable { .. } => StatusCode::SERVICE_UNAVAILABLE,
-    };
-    json_error(status, err.reason(), err.detail())
-}
-
-fn parse_json_value_or_empty(bytes: &[u8]) -> Result<Value, Response> {
-    let text = std::str::from_utf8(bytes).map_err(|_| {
-        json_error(StatusCode::BAD_REQUEST, "invalid_request", "Invalid UTF-8 body.")
-    })?;
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return Ok(Value::Object(Default::default()));
-    }
-    serde_json::from_str(trimmed).map_err(|err| {
-        json_error(StatusCode::BAD_REQUEST, "invalid_request", err.to_string())
-    })
-}
-
-fn parse_json_body<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Response> {
-    let val = parse_json_value_or_empty(bytes)?;
-    serde_json::from_value(val).map_err(|err| {
-        json_error(StatusCode::BAD_REQUEST, "invalid_request", err.to_string())
-    })
 }
 
 async fn is_authorized(
@@ -145,32 +92,6 @@ fn rig_id_param(params: &HashMap<String, String>) -> Option<&str> {
         .map(String::as_str)
 }
 
-fn apply_cors_headers(headers: &mut HeaderMap) {
-    headers.insert(
-        header::ACCESS_CONTROL_ALLOW_ORIGIN,
-        HeaderValue::from_static("*"),
-    );
-    headers.insert(
-        header::ACCESS_CONTROL_ALLOW_HEADERS,
-        HeaderValue::from_static("authorization, content-type"),
-    );
-    headers.insert(
-        header::ACCESS_CONTROL_ALLOW_METHODS,
-        HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE, OPTIONS"),
-    );
-}
-
-async fn cors_middleware(req: Request<Body>, next: Next) -> Response {
-    if req.method() == Method::OPTIONS {
-        let mut res = StatusCode::NO_CONTENT.into_response();
-        apply_cors_headers(res.headers_mut());
-        return res;
-    }
-    let mut res = next.run(req).await;
-    apply_cors_headers(res.headers_mut());
-    res
-}
-
 async fn require_auth_middleware(
     State(state): State<AppState>,
     Query(params): Query<HashMap<String, String>>,
@@ -188,143 +109,26 @@ async fn require_auth_middleware(
     }
 }
 
-fn content_type_for_path(path: &str) -> &'static str {
-    let ext = Path::new(path)
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase());
-    match ext.as_deref() {
-        Some("html") => "text/html; charset=utf-8",
-        Some("js") | Some("mjs") => "application/javascript; charset=utf-8",
-        Some("css") => "text/css; charset=utf-8",
-        Some("json") => "application/json; charset=utf-8",
-        Some("svg") => "image/svg+xml",
-        Some("png") => "image/png",
-        Some("jpg") | Some("jpeg") => "image/jpeg",
-        Some("ico") => "image/x-icon",
-        Some("woff2") => "font/woff2",
-        Some("woff") => "font/woff",
-        Some("ttf") => "font/ttf",
-        Some("map") => "application/json",
-        Some("wasm") => "application/wasm",
-        _ => "application/octet-stream",
-    }
-}
-
-fn sanitize_relative_path(raw: &str) -> Option<String> {
-    let trimmed = raw.trim_start_matches('/');
-    if trimmed.is_empty() {
-        return Some("index.html".to_string());
-    }
-    let mut parts = Vec::new();
-    for comp in Path::new(trimmed).components() {
-        match comp {
-            Component::Normal(seg) => parts.push(seg.to_string_lossy().to_string()),
-            Component::CurDir => {}
-            _ => return None,
-        }
-    }
-    if parts.is_empty() {
-        Some("index.html".to_string())
-    } else {
-        Some(parts.join("/"))
-    }
-}
-
-fn lookup_embedded_asset(rel: &str) -> Option<&'static [u8]> {
-    let assets = crate::EMBEDDED_WEB_ASSETS;
-    assets
-        .binary_search_by_key(&rel, |(name, _)| *name)
-        .ok()
-        .map(|idx| assets[idx].1)
-}
-
-async fn try_serve_web_asset(state: &AppState, pathname: &str) -> Option<Response> {
-    let rel = sanitize_relative_path(pathname)?;
-    let has_ext = Path::new(&rel).extension().is_some();
-
-    if let Some(ref web_dir) = state.web_dir {
-        let Ok(resolved_root) = tokio::fs::canonicalize(web_dir).await else {
-            return None;
-        };
-        let try_file = |candidate_rel: String| {
-            let root = resolved_root.clone();
-            async move {
-                let candidate = root.join(&candidate_rel);
-                let canon = tokio::fs::canonicalize(&candidate).await.ok()?;
-                if !canon.starts_with(&root) {
-                    return None;
-                }
-                let meta = tokio::fs::metadata(&canon).await.ok()?;
-                if !meta.is_file() {
-                    return None;
-                }
-                let data = tokio::fs::read(&canon).await.ok()?;
-                let ct = content_type_for_path(&candidate_rel);
-                let cc = if candidate_rel.ends_with(".html") {
-                    "no-store"
-                } else {
-                    "public, max-age=3600"
-                };
-                Some(
-                    (
-                        StatusCode::OK,
-                        [(header::CONTENT_TYPE, ct), (header::CACHE_CONTROL, cc)],
-                        data,
-                    )
-                        .into_response(),
-                )
-            }
-        };
-
-        if let Some(resp) = try_file(rel.clone()).await {
-            return Some(resp);
-        }
-        if !has_ext {
-            return try_file("index.html".to_string()).await;
-        }
-        return None;
-    }
-
-    if state.embedded_web {
-        let serve_embedded = |target: &str| -> Option<Response> {
-            let bytes = lookup_embedded_asset(target)?;
-            let ct = content_type_for_path(target);
-            let cc = if target.ends_with(".html") {
-                "no-store"
-            } else {
-                "public, max-age=3600"
-            };
-            Some(
-                (
-                    StatusCode::OK,
-                    [(header::CONTENT_TYPE, ct), (header::CACHE_CONTROL, cc)],
-                    bytes,
-                )
-                    .into_response(),
-            )
-        };
-
-        if let Some(resp) = serve_embedded(&rel) {
-            return Some(resp);
-        }
-        if !has_ext {
-            return serve_embedded("index.html");
-        }
-    }
-
-    None
-}
-
 async fn health_handler(State(state): State<AppState>) -> Response {
     let rigs = state.rig.list_rigs().await;
     json_ok(json!({
         "ok": true,
         "version": NODE_VERSION,
+        "role": "node",
         "rigs": rigs,
-        "webServed": state.web_dir.is_some() || state.embedded_web,
     }))
 }
+
+/// A rig node has no app of its own: browsing to it explains where it fits.
+const NODE_LANDING_HTML: &str = concat!(
+    "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width\">",
+    "<title>Mission Control rig node</title>",
+    "<body style=\"font:16px system-ui;max-width:36rem;margin:3rem auto;padding:0 1rem;background:#09090b;color:#fafafa\">",
+    "<h1>Mission Control rig node</h1>",
+    "<p>This PC runs a rig node: the bridge between its observatory software and your Mission Control server.</p>",
+    "<p>To control it, run <code>mission-control-node pair</code> here, then paste the link in your Mission Control app under <b>Rigs &rarr; Pair rig PC</b>.</p>",
+    "</body>"
+);
 
 async fn fallback_handler(
     State(state): State<AppState>,
@@ -342,9 +146,12 @@ async fn fallback_handler(
         && pathname != "/mcp"
         && pathname != OBSERVATORY_CAMERA_STREAM_PATH
     {
-        if let Some(resp) = try_serve_web_asset(&state, pathname).await {
-            return resp;
-        }
+        return (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+            NODE_LANDING_HTML,
+        )
+            .into_response();
     }
 
     match is_authorized(&state, &headers, &params).await {
@@ -675,142 +482,6 @@ async fn patch_config_handler(State(state): State<AppState>, body: Bytes) -> Res
     }
 }
 
-fn require_agents(state: &AppState) -> Result<&Arc<AgentService>, Response> {
-    state.agents.as_ref().ok_or_else(|| {
-        json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "unavailable",
-            "Agent service is disabled.",
-        )
-    })
-}
-
-async fn agents_providers_handler(State(state): State<AppState>) -> Response {
-    let agents = match require_agents(&state) {
-        Ok(a) => a,
-        Err(resp) => return resp,
-    };
-    json_ok(json!({ "providers": agents.list_providers().await }))
-}
-
-#[derive(Deserialize)]
-struct AgentProviderBody {
-    provider: AgentProviderKind,
-}
-
-async fn agents_login_handler(State(state): State<AppState>, body: Bytes) -> Response {
-    let agents = match require_agents(&state) {
-        Ok(a) => a,
-        Err(resp) => return resp,
-    };
-    let payload: AgentProviderBody = match parse_json_body(&body) {
-        Ok(p) => p,
-        Err(resp) => return resp,
-    };
-    match agents.start_login(payload.provider).await {
-        Ok(session) => json_ok(session),
-        Err(detail) => json_error(StatusCode::BAD_REQUEST, "invalid_request", detail),
-    }
-}
-
-async fn agents_login_get_handler(
-    State(state): State<AppState>,
-    AxumPath(session_id): AxumPath<String>,
-) -> Response {
-    let agents = match require_agents(&state) {
-        Ok(a) => a,
-        Err(resp) => return resp,
-    };
-    match agents.get_login_session(&session_id).await {
-        Some(session) => json_ok(session),
-        None => json_error(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Login session not found.",
-        ),
-    }
-}
-
-async fn agents_login_delete_handler(
-    State(state): State<AppState>,
-    AxumPath(session_id): AxumPath<String>,
-) -> Response {
-    let agents = match require_agents(&state) {
-        Ok(a) => a,
-        Err(resp) => return resp,
-    };
-    match agents.cancel_login(&session_id).await {
-        Some(session) => json_ok(session),
-        None => json_error(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Login session not found.",
-        ),
-    }
-}
-
-async fn agents_logout_handler(State(state): State<AppState>, body: Bytes) -> Response {
-    let agents = match require_agents(&state) {
-        Ok(a) => a,
-        Err(resp) => return resp,
-    };
-    let payload: AgentProviderBody = match parse_json_body(&body) {
-        Ok(p) => p,
-        Err(resp) => return resp,
-    };
-    let (ok, detail) = agents.logout(payload.provider).await;
-    match detail {
-        Some(d) => json_ok(json!({ "ok": ok, "detail": d })),
-        None => json_ok(json!({ "ok": ok })),
-    }
-}
-
-async fn agents_prompt_handler(State(state): State<AppState>, body: Bytes) -> Response {
-    let agents = match require_agents(&state) {
-        Ok(a) => a,
-        Err(resp) => return resp,
-    };
-    let req: AgentPromptRequest = match parse_json_body(&body) {
-        Ok(p) => p,
-        Err(resp) => return resp,
-    };
-    match agents.prompt(req).await {
-        Ok(resp) => json_ok(resp),
-        Err(detail) => json_error(StatusCode::BAD_REQUEST, "invalid_request", detail),
-    }
-}
-
-/// One JSON event per line, so clients can render the reply while the agent works.
-async fn agents_prompt_stream_handler(State(state): State<AppState>, body: Bytes) -> Response {
-    let agents = match require_agents(&state) {
-        Ok(a) => a,
-        Err(resp) => return resp,
-    };
-    let req: AgentPromptRequest = match parse_json_body(&body) {
-        Ok(p) => p,
-        Err(resp) => return resp,
-    };
-    let rx = match agents.prompt_stream(req).await {
-        Ok(rx) => rx,
-        Err(detail) => return json_error(StatusCode::BAD_REQUEST, "invalid_request", detail),
-    };
-    let lines = futures_util::stream::unfold(rx, |mut rx| async move {
-        let event = rx.recv().await?;
-        let mut line = serde_json::to_vec(&event).unwrap_or_default();
-        line.push(b'\n');
-        Some((Ok::<_, std::convert::Infallible>(Bytes::from(line)), rx))
-    });
-    (
-        [
-            (header::CONTENT_TYPE, "application/x-ndjson"),
-            (header::CACHE_CONTROL, "no-store"),
-            (header::HeaderName::from_static("x-accel-buffering"), "no"),
-        ],
-        Body::from_stream(lines),
-    )
-        .into_response()
-}
-
 async fn mcp_handler(State(state): State<AppState>, body: Bytes) -> Response {
     let payload = match parse_json_value_or_empty(&body) {
         Ok(v) => v,
@@ -911,9 +582,6 @@ async fn handle_camera_socket(mut socket: WebSocket, rig: Arc<RigService>) {
 pub async fn start_node_http_server(opts: ServerOptions) -> Result<StartedNodeServer, String> {
     let state = AppState {
         rig: opts.rig,
-        agents: opts.agents,
-        web_dir: opts.web_dir,
-        embedded_web: !crate::EMBEDDED_WEB_ASSETS.is_empty(),
     };
 
     let protected = Router::new()
@@ -939,15 +607,6 @@ pub async fn start_node_http_server(opts: ServerOptions) -> Result<StartedNodeSe
                 .patch(patch_config_handler)
                 .put(patch_config_handler),
         )
-        .route("/api/agents/providers", get(agents_providers_handler))
-        .route("/api/agents/login", post(agents_login_handler))
-        .route(
-            "/api/agents/login/{session_id}",
-            get(agents_login_get_handler).delete(agents_login_delete_handler),
-        )
-        .route("/api/agents/logout", post(agents_logout_handler))
-        .route("/api/agents/prompt", post(agents_prompt_handler))
-        .route("/api/agents/prompt/stream", post(agents_prompt_stream_handler))
         .route("/mcp", post(mcp_handler))
         .route(OBSERVATORY_CAMERA_STREAM_PATH, get(camera_ws_handler))
         .layer(middleware::from_fn_with_state(

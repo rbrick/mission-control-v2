@@ -9,7 +9,6 @@ BRANCH="main"
 RELEASE_URL=""
 FROM_SOURCE=0
 NO_AUTO_START=0
-OPEN_BROWSER=0
 UNINSTALL=0
 PURGE_DATA=0
 
@@ -23,7 +22,6 @@ while [ "$#" -gt 0 ]; do
     --release-url) RELEASE_URL="$2"; shift 2 ;;
     --from-source) FROM_SOURCE=1; shift ;;
     --no-auto-start) NO_AUTO_START=1; shift ;;
-    --open) OPEN_BROWSER=1; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
     --purge-data) PURGE_DATA=1; shift ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
@@ -199,9 +197,6 @@ if [ "$INSTALLED_PAYLOAD" -eq 0 ]; then
     echo "Rust toolchain (cargo) is required for --from-source builds. Install from https://rustup.rs/." >&2
     exit 1
   fi
-  if ! command -v pnpm >/dev/null 2>&1; then
-    corepack enable >/dev/null 2>&1 || npm install -g pnpm
-  fi
   step "Fetching $BRANCH into $SOURCE_DIR"
   if [ -d "$SOURCE_DIR/.git" ]; then
     git -C "$SOURCE_DIR" fetch origin "$BRANCH"
@@ -210,15 +205,8 @@ if [ "$INSTALLED_PAYLOAD" -eq 0 ]; then
   else
     git clone --depth 1 --branch "$BRANCH" "$REPO_URL" "$SOURCE_DIR"
   fi
-  step "Building embedded Mission Control Node binary from source"
-  (
-    cd "$SOURCE_DIR"
-    export EXPO_NO_TYPESCRIPT_SETUP=1
-    export MISSION_CONTROL_EMBED_WEB=1
-    pnpm install
-    pnpm run build:web
-    cargo build --release -p mission-control-node
-  )
+  step "Building Mission Control Node from source"
+  (cd "$SOURCE_DIR" && cargo build --release -p mission-control-node)
   cp -f "$SOURCE_DIR/target/release/mission-control-node" "$SERVER_EXE"
   chmod +x "$SERVER_EXE"
 fi
@@ -289,9 +277,6 @@ EOF
 fi
 
 echo ""
-echo "Done! Connect links:"
-PAIR_ARGS=(pair --port "$PORT" --host 0.0.0.0 --base-dir "$BASE_DIR")
-if [ "$OPEN_BROWSER" -eq 1 ]; then
-  PAIR_ARGS+=(--open)
-fi
-"$SERVER_EXE" "${PAIR_ARGS[@]}"
+echo "Done! Pair this rig PC with your Mission Control server: paste a link below under"
+echo "Rigs -> Pair rig PC in the app, or run: mission-control-server add-node <link>"
+"$SERVER_EXE" pair --port "$PORT" --host 0.0.0.0 --base-dir "$BASE_DIR"

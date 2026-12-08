@@ -1,4 +1,4 @@
-name: Release Mission Control Node
+name: Release Mission Control
 
 on:
   push:
@@ -97,7 +97,7 @@ jobs:
           name: web-dist
           path: apps/app/dist
 
-  build-node:
+  build-rust:
     needs: prepare-and-web
     strategy:
       fail-fast: false
@@ -145,17 +145,18 @@ jobs:
           name: web-dist
           path: apps/app/dist
 
-      - name: Sync crate version
+      - name: Sync crate versions
         shell: bash
         env:
           RELEASE_VERSION: ${{ needs.prepare-and-web.outputs.version }}
         run: |
           node -e '
             const fs = require("fs");
-            const p = "crates/node/Cargo.toml";
-            const src = fs.readFileSync(p, "utf8");
-            const out = src.replace(/^version\s*=\s*"[^"]+"/m, `version = "${process.env.RELEASE_VERSION}"`);
-            fs.writeFileSync(p, out, "utf8");
+            for (const p of ["crates/node/Cargo.toml", "crates/server/Cargo.toml"]) {
+              const src = fs.readFileSync(p, "utf8");
+              const out = src.replace(/^version\s*=\s*"[^"]+"/m, `version = "${process.env.RELEASE_VERSION}"`);
+              fs.writeFileSync(p, out, "utf8");
+            }
           '
 
       - name: Install Linux ARM64 cross-linker
@@ -164,13 +165,15 @@ jobs:
 
       - name: Run Rust tests
         if: "!matrix.cross_arm64"
-        run: cargo test -p mission-control-node
+        run: cargo test --workspace
 
-      - name: Package standalone binary (${{ matrix.slug }})
+      - name: Package rig node and server (${{ matrix.slug }})
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: ${{ matrix.cross_arm64 && 'aarch64-linux-gnu-gcc' || '' }}
           CC_aarch64_unknown_linux_gnu: ${{ matrix.cross_arm64 && 'aarch64-linux-gnu-gcc' || '' }}
-        run: node scripts/package-node.mjs --skip-web --target ${{ matrix.target }} --name-suffix ${{ matrix.slug }}
+        run: |
+          node scripts/package-node.mjs --package node --target ${{ matrix.target }} --name-suffix ${{ matrix.slug }}
+          node scripts/package-node.mjs --package server --skip-web --target ${{ matrix.target }} --name-suffix ${{ matrix.slug }}
 
       - name: Build Windows MSI and Setup installers
         if: matrix.slug == 'windows-x64'
@@ -207,6 +210,7 @@ jobs:
           name: release-${{ matrix.slug }}
           path: |
             dist-release/mission-control-node-${{ matrix.slug }}*
+            dist-release/mission-control-server-${{ matrix.slug }}*
 
   build-android:
     needs: prepare-and-web
@@ -274,9 +278,9 @@ jobs:
           path: dist-release/mission-control-android-arm64.apk
 
   publish-release:
-    needs: [prepare-and-web, build-node, build-android]
-    # The Android APK is a bonus: a failed mobile build must not hold back the node release.
-    if: ${{ !cancelled() && needs.build-node.result == 'success' }}
+    needs: [prepare-and-web, build-rust, build-android]
+    # The Android APK is a bonus: a failed mobile build must not hold back the release.
+    if: ${{ !cancelled() && needs.build-rust.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -304,19 +308,22 @@ jobs:
         run: |
           SHORT_SHA="${GITHUB_SHA::10}"
           cat <<EOF > release-notes.md
-          Automated single-binary release of **Mission Control Node** (commit \`$SHORT_SHA\`).
+          Automated release of **Mission Control** (commit \`$SHORT_SHA\`).
 
-          ### Windows Installers
-          - **\`mission-control-node-windows-x64.msi\`** — Per-user MSI installer (adds CLI to \`PATH\`, registers hidden auto-start background service on port \`3790\`, and adds Start Menu shortcuts).
-          - **\`mission-control-node-windows-x64-setup.exe\`** — Interactive Windows Setup wizard (also supports silent install via \`/VERYSILENT\`) that runs initial rig auto-detection and opens the one-click web UI.
-          - **\`mission-control-node-windows-x64.exe\`** / **\`.zip\`** — Standalone single executable with embedded web UI (zero Node.js required).
+          Run the **server** on your desktop or homelab and open the link it prints. Run a **rig node** on each rig PC and pair it from the app (Rigs → Pair rig PC).
 
-          ### Linux & macOS
-          - **\`mission-control-node-linux-x64.tar.gz\`** / **\`mission-control-node-linux-arm64.tar.gz\`** / **\`mission-control-node-macos-arm64.tar.gz\`** — Standalone native binaries with zero runtime dependencies.
-          - Verify downloads against **\`SHA256SUMS.txt\`**.
+          ### Mission Control server
+          - **\`mission-control-server-{windows-x64.zip,linux-x64.tar.gz,linux-arm64.tar.gz,macos-arm64.tar.gz}\`** — single binary with the embedded web UI; extract and run \`start-server.cmd\` / \`./start-server.sh\` (or the bare \`mission-control-server-*\` executables).
+
+          ### Rig node
+          - **\`mission-control-node-windows-x64-setup.exe\`** — Windows Setup wizard (silent install via \`/VERYSILENT\`): rig auto-detection, hidden auto-start on port \`3790\`, and a Start Menu shortcut that shows the pairing link.
+          - **\`mission-control-node-windows-x64.msi\`** — per-user MSI with the same service and shortcuts.
+          - **\`mission-control-node-{windows-x64.zip,linux-x64.tar.gz,linux-arm64.tar.gz,macos-arm64.tar.gz}\`** — standalone binaries; \`install-node.ps1\` / \`install-node.sh\` set up the background service.
 
           ### Mobile
-          - **\`mission-control-android-arm64.apk\`** — Android app to sideload (allow installs from unknown sources), then connect it with your node's pairing link.
+          - **\`mission-control-android-arm64.apk\`** — Android app to sideload (allow installs from unknown sources), then connect it with your server's link.
+
+          Verify downloads against **\`SHA256SUMS.txt\`**.
           EOF
 
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
@@ -331,6 +338,6 @@ jobs:
           gh release create "$TAG" release-assets/* \
             -R "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "Mission Control Node $TAG" \
+            --title "Mission Control $TAG" \
             "$FLAG" \
             --notes-file release-notes.md

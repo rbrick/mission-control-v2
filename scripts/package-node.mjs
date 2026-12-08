@@ -3,12 +3,14 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
+// Packages one of the two binaries: the thin rig node (`--package node`, default) or the
+// Mission Control server (`--package server`), which embeds the exported web UI.
 const here = NodePath.dirname(NodeURL.fileURLToPath(import.meta.url));
 const rootDir = NodePath.resolve(here, "..");
 const releaseDir = NodePath.join(rootDir, "dist-release");
-const bundleDir = NodePath.join(releaseDir, "mission-control-node");
 
 const args = process.argv.slice(2);
+let pkg = "node";
 let useWsl = false;
 let skipWeb = false;
 let target = "";
@@ -16,7 +18,12 @@ let nameSuffix = "";
 
 for (let i = 0; i < args.length; i += 1) {
   const arg = args[i];
-  if (arg === "--wsl") {
+  if (arg === "--package" && args[i + 1]) {
+    pkg = args[i + 1];
+    i += 1;
+  } else if (arg.startsWith("--package=")) {
+    pkg = arg.slice("--package=".length);
+  } else if (arg === "--wsl") {
     useWsl = true;
   } else if (arg === "--skip-web") {
     skipWeb = true;
@@ -34,6 +41,13 @@ for (let i = 0; i < args.length; i += 1) {
     throw new Error(`Unknown option: ${arg}`);
   }
 }
+
+if (pkg !== "node" && pkg !== "server") {
+  throw new Error(`--package must be node or server, got: ${pkg}`);
+}
+const isServer = pkg === "server";
+const crate = `mission-control-${pkg}`;
+const bundleDir = NodePath.join(releaseDir, crate);
 
 function runStep(command, stepArgs, extraEnv = {}) {
   console.log(`\n==> ${command} ${stepArgs.join(" ")}`);
@@ -60,34 +74,40 @@ function tryRun(command, cmdArgs, cwd = rootDir) {
   return result.status === 0;
 }
 
-if (!skipWeb) {
-  runStep("pnpm", ["--filter", "@mission-control/app", "build:web"], {
-    EXPO_NO_TYPESCRIPT_SETUP: "1",
-  });
-}
-
-const webDistDir = NodePath.join(rootDir, "apps", "app", "dist");
-if (!NodeFS.existsSync(NodePath.join(webDistDir, "index.html"))) {
-  throw new Error(`Missing exported web app at ${webDistDir}`);
+if (isServer) {
+  if (!skipWeb) {
+    runStep("pnpm", ["--filter", "@mission-control/app", "build:web"], {
+      EXPO_NO_TYPESCRIPT_SETUP: "1",
+    });
+  }
+  const webDistDir = NodePath.join(rootDir, "apps", "app", "dist");
+  if (!NodeFS.existsSync(NodePath.join(webDistDir, "index.html"))) {
+    throw new Error(`Missing exported web app at ${webDistDir}`);
+  }
 }
 
 const isWindowsTarget = target
   ? target.includes("windows")
   : !useWsl && process.platform === "win32";
-const binName = isWindowsTarget ? "mission-control-node.exe" : "mission-control-node";
+const binName = isWindowsTarget ? `${crate}.exe` : crate;
 const bundledBinPath = NodePath.join(bundleDir, binName);
 
 console.log(`\n==> Preparing portable bundle at ${bundleDir}`);
-NodeFS.rmSync(releaseDir, { recursive: true, force: true });
+NodeFS.rmSync(bundleDir, { recursive: true, force: true });
+for (const stale of [`${crate}.zip`, `${crate}.tar.gz`]) {
+  NodeFS.rmSync(NodePath.join(releaseDir, stale), { force: true });
+}
 NodeFS.mkdirSync(bundleDir, { recursive: true });
 
 const buildArgs = [
   NodePath.join(here, "build-rust-node.mjs"),
+  "--package",
+  pkg,
   "--release",
-  "--embed-web",
   "--out",
   bundledBinPath,
 ];
+if (isServer) buildArgs.push("--embed-web");
 if (useWsl) buildArgs.push("--wsl");
 if (target) buildArgs.push("--target", target);
 
@@ -96,26 +116,29 @@ runStep(process.execPath, buildArgs);
 if (!NodeFS.existsSync(bundledBinPath)) {
   throw new Error(`Expected built binary at ${bundledBinPath}`);
 }
-
-NodeFS.copyFileSync(
-  NodePath.join(rootDir, "scripts", "install-node.ps1"),
-  NodePath.join(bundleDir, "install-node.ps1"),
-);
-NodeFS.copyFileSync(
-  NodePath.join(rootDir, "scripts", "install-node.sh"),
-  NodePath.join(bundleDir, "install-node.sh"),
-);
 if (process.platform !== "win32") {
-  NodeFS.chmodSync(NodePath.join(bundleDir, "install-node.sh"), 0o755);
   NodeFS.chmodSync(bundledBinPath, 0o755);
 }
 
+if (!isServer) {
+  for (const script of ["install-node.ps1", "install-node.sh"]) {
+    NodeFS.copyFileSync(
+      NodePath.join(rootDir, "scripts", script),
+      NodePath.join(bundleDir, script),
+    );
+  }
+  if (process.platform !== "win32") {
+    NodeFS.chmodSync(NodePath.join(bundleDir, "install-node.sh"), 0o755);
+  }
+}
+
+const serveArgs = isServer ? "serve --open" : "serve";
 NodeFS.writeFileSync(
-  NodePath.join(bundleDir, "start-node.cmd"),
+  NodePath.join(bundleDir, `start-${pkg}.cmd`),
   [
     "@echo off",
     "setlocal",
-    '"%~dp0mission-control-node.exe" serve --open %*',
+    `"%~dp0${crate}.exe" ${serveArgs} %*`,
     "if errorlevel 1 (",
     "  pause",
     "  exit /b %errorlevel%",
@@ -125,14 +148,14 @@ NodeFS.writeFileSync(
   "utf8",
 );
 
-const startShPath = NodePath.join(bundleDir, "start-node.sh");
+const startShPath = NodePath.join(bundleDir, `start-${pkg}.sh`);
 NodeFS.writeFileSync(
   startShPath,
   [
     "#!/usr/bin/env sh",
     "set -eu",
     'HERE="$(cd "$(dirname "$0")" && pwd)"',
-    'exec "$HERE/mission-control-node" serve "$@"',
+    `exec "$HERE/${crate}" serve "$@"`,
     "",
   ].join("\n"),
   "utf8",
@@ -141,21 +164,21 @@ if (process.platform !== "win32") {
   NodeFS.chmodSync(startShPath, 0o755);
 }
 
-const zipPath = NodePath.join(releaseDir, "mission-control-node.zip");
+const zipPath = NodePath.join(releaseDir, `${crate}.zip`);
 console.log(`\n==> Creating archive ${zipPath}`);
 let zipCreated = false;
 if (process.platform === "win32") {
   const psCommand = `Compress-Archive -Path '${bundleDir.replace(/'/g, "''")}' -DestinationPath '${zipPath.replace(/'/g, "''")}' -Force`;
   zipCreated = tryRun("powershell", ["-NoProfile", "-Command", psCommand]);
   if (!zipCreated) {
-    throw new Error("Failed to create mission-control-node.zip with Compress-Archive");
+    throw new Error(`Failed to create ${crate}.zip with Compress-Archive`);
   }
 } else {
-  zipCreated = tryRun("zip", ["-r", "-q", zipPath, "mission-control-node"], releaseDir);
+  zipCreated = tryRun("zip", ["-r", "-q", zipPath, crate], releaseDir);
 }
 
-const tarPath = NodePath.join(releaseDir, "mission-control-node.tar.gz");
-const tarCreated = tryRun("tar", ["-czf", tarPath, "-C", releaseDir, "mission-control-node"]);
+const tarPath = NodePath.join(releaseDir, `${crate}.tar.gz`);
+const tarCreated = tryRun("tar", ["-czf", tarPath, "-C", releaseDir, crate]);
 
 if (!zipCreated && !tarCreated) {
   throw new Error("Failed to create both zip and tar.gz release archives.");
@@ -163,29 +186,23 @@ if (!zipCreated && !tarCreated) {
 
 if (nameSuffix) {
   const suffixedBinName = isWindowsTarget
-    ? `mission-control-node-${nameSuffix}.exe`
-    : `mission-control-node-${nameSuffix}`;
+    ? `${crate}-${nameSuffix}.exe`
+    : `${crate}-${nameSuffix}`;
   const suffixedBinPath = NodePath.join(releaseDir, suffixedBinName);
   NodeFS.copyFileSync(bundledBinPath, suffixedBinPath);
   if (!isWindowsTarget && process.platform !== "win32") {
     NodeFS.chmodSync(suffixedBinPath, 0o755);
   }
   if (zipCreated && NodeFS.existsSync(zipPath)) {
-    NodeFS.copyFileSync(
-      zipPath,
-      NodePath.join(releaseDir, `mission-control-node-${nameSuffix}.zip`),
-    );
+    NodeFS.copyFileSync(zipPath, NodePath.join(releaseDir, `${crate}-${nameSuffix}.zip`));
   }
   if (tarCreated && NodeFS.existsSync(tarPath)) {
-    NodeFS.copyFileSync(
-      tarPath,
-      NodePath.join(releaseDir, `mission-control-node-${nameSuffix}.tar.gz`),
-    );
+    NodeFS.copyFileSync(tarPath, NodePath.join(releaseDir, `${crate}-${nameSuffix}.tar.gz`));
   }
 }
 
 const formatSize = (bytes) => `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-console.log("\nPackaged standalone Mission Control Node:");
+console.log(`\nPackaged standalone ${crate}:`);
 console.log(`  - Folder:  ${bundleDir}`);
 console.log(`  - Binary:  ${bundledBinPath} (${formatSize(NodeFS.statSync(bundledBinPath).size)})`);
 if (zipCreated && NodeFS.existsSync(zipPath)) {

@@ -1,7 +1,8 @@
 import {
-  createMissionControlClient,
+  createServerClient,
   type MissionControlClient,
-  type NodeHealthResponse,
+  type PairedNode,
+  type ServerClient,
 } from "@mission-control/protocol/client";
 import type { ObservatoryStatus } from "@mission-control/protocol/observatory";
 import type { ObservatorySettings } from "@mission-control/protocol/settings";
@@ -10,42 +11,45 @@ import * as React from "react";
 import { Platform } from "react-native";
 
 import { parseConnectHash } from "../lib/connectLink";
-import { addNode, EMPTY_FLEET, normalizeNode, removeNode as without } from "../lib/fleet";
+import { EMPTY_SESSION, fleetRigKey, normalizeServer } from "../lib/fleet";
 import {
-  loadFleet,
-  saveFleet,
-  type SavedFleet,
-  type SavedNodeConnection,
+  loadSession,
+  saveSession,
+  type SavedServerConnection,
+  type SavedSession,
 } from "../lib/storage";
-
-/** What the app last heard from a paired node: its rigs, or why it couldn't be reached. */
-export interface NodeReachability {
-  readonly health: NodeHealthResponse | null;
-  readonly error: string | null;
-}
 
 export interface NodeContextValue {
   readonly hydrated: boolean;
-  /** Every paired node (one per rig PC). */
-  readonly nodes: ReadonlyArray<SavedNodeConnection>;
-  readonly reachability: Readonly<Record<string, NodeReachability>>;
-  /** The node being driven right now. */
-  readonly connection: SavedNodeConnection | null;
+  /** The Mission Control server this app is paired with. */
+  readonly connection: SavedServerConnection | null;
+  readonly server: ServerClient | null;
+  /** Every rig PC the server has paired, or null until the server has answered. */
+  readonly nodes: ReadonlyArray<PairedNode> | null;
+  readonly nodesError: string | null;
+  /** The rig PC running the rig being driven. */
+  readonly activeNodeId: string | undefined;
+  /** The active rig PC's API, relayed through the server. */
   readonly client: MissionControlClient | null;
-  readonly health: NodeHealthResponse | null;
-  readonly suggestedOriginUrl: string | null;
   readonly activeRigId: string | undefined;
+  /** The active rig as agents name it: `nodeId/rigId`. */
+  readonly activeRigKey: string | undefined;
   readonly setActiveRigId: (rigId: string | undefined) => void;
+  readonly suggestedOriginUrl: string | null;
   readonly status: ObservatoryStatus | null;
   readonly config: ObservatorySettings | null;
   readonly statusLoading: boolean;
   readonly statusError: string | null;
   readonly autoConnectError: string | null;
-  /** Pairs a node (or re-pairs it with a new token) and switches to it. */
-  readonly connect: (connection: SavedNodeConnection) => Promise<void>;
-  /** Switches to a rig, on whichever paired node runs it. */
-  readonly selectRig: (baseUrl: string, rigId?: string) => void;
-  readonly removeNode: (baseUrl: string) => void;
+  /** Pairs this app with a Mission Control server. */
+  readonly connect: (connection: SavedServerConnection) => Promise<void>;
+  readonly disconnect: () => void;
+  /** Switches to a rig, on whichever rig PC runs it. */
+  readonly selectRig: (nodeId: string, rigId?: string) => void;
+  /** Pairs a rig PC with the server from its node link, and switches to it. */
+  readonly pairNode: (link: string, token?: string) => Promise<void>;
+  readonly removeNode: (nodeId: string) => Promise<void>;
+  readonly refreshNodes: () => Promise<void>;
   readonly refreshStatus: () => Promise<void>;
   readonly refreshConfig: () => Promise<void>;
 }
@@ -53,7 +57,7 @@ export interface NodeContextValue {
 const NodeContext = React.createContext<NodeContextValue | null>(null);
 
 const STATUS_POLL_MS = 5_000;
-const FLEET_POLL_MS = 15_000;
+const NODES_POLL_MS = 15_000;
 
 /** React Native's built-in fetch buffers whole responses; Expo's streams them, so agent replies appear as they're written. */
 const streamingFetch =
@@ -63,81 +67,86 @@ function errorText(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
+function serverClientFor(connection: SavedServerConnection): ServerClient {
+  return createServerClient({ ...connection, fetch: streamingFetch });
+}
+
+/** Checks a link points at a Mission Control server that accepts this token. */
+async function verifyServer(connection: SavedServerConnection) {
+  const server = serverClientFor(connection);
+  const health = await server.health();
+  if (health.role !== "server") {
+    throw new Error(
+      "That link is for a rig PC, not a Mission Control server. Open your server's link here, then pair rig PCs under Rigs.",
+    );
+  }
+  return (await server.listNodes()).nodes;
+}
+
 export function NodeProvider({ children }: { readonly children: React.ReactNode }) {
   const [hydrated, setHydrated] = React.useState(false);
-  const [fleet, setFleet] = React.useState<SavedFleet>(EMPTY_FLEET);
-  const [reachability, setReachability] = React.useState<Record<string, NodeReachability>>({});
+  const [session, setSession] = React.useState<SavedSession>(EMPTY_SESSION);
+  const [nodes, setNodes] = React.useState<ReadonlyArray<PairedNode> | null>(null);
+  const [nodesError, setNodesError] = React.useState<string | null>(null);
   const [suggestedOriginUrl, setSuggestedOriginUrl] = React.useState<string | null>(null);
-  const [activeRigId, setActiveRigId] = React.useState<string | undefined>(undefined);
   const [status, setStatus] = React.useState<ObservatoryStatus | null>(null);
   const [config, setConfig] = React.useState<ObservatorySettings | null>(null);
   const [statusLoading, setStatusLoading] = React.useState(false);
   const [statusError, setStatusError] = React.useState<string | null>(null);
   const [autoConnectError, setAutoConnectError] = React.useState<string | null>(null);
 
-  const fleetRef = React.useRef(fleet);
-  const commitFleet = React.useCallback((next: SavedFleet) => {
-    fleetRef.current = next;
-    setFleet(next);
-    void saveFleet(next);
+  const commitSession = React.useCallback((next: SavedSession) => {
+    setSession(next);
+    void saveSession(next);
   }, []);
 
-  const connection = React.useMemo(
-    () => fleet.nodes.find((node) => node.baseUrl === fleet.activeBaseUrl) ?? null,
-    [fleet],
-  );
-
-  const client = React.useMemo(
-    () =>
-      connection
-        ? createMissionControlClient({
-            baseUrl: connection.baseUrl,
-            token: connection.token,
-            fetch: streamingFetch,
-          })
-        : null,
+  const connection = session.server;
+  const server = React.useMemo(
+    () => (connection ? serverClientFor(connection) : null),
     [connection],
   );
+  // Until a rig is picked, the first rig PC is the one shown.
+  const activeNodeId = session.nodeId ?? nodes?.[0]?.id;
+  const activeRigId = session.nodeId ? session.rigId : undefined;
+  const client = React.useMemo(
+    () => (server && activeNodeId ? server.rig(activeNodeId) : null),
+    [server, activeNodeId],
+  );
 
-  // Replies from a node the user has switched away from must not land on the new one.
+  // Replies from a rig the user has switched away from must not land on the new one.
   const clientRef = React.useRef(client);
   clientRef.current = client;
-  const statusRequest = React.useRef(0);
+  const rigKey = `${activeNodeId ?? ""}|${activeRigId ?? ""}`;
+  const rigKeyRef = React.useRef(rigKey);
+  rigKeyRef.current = rigKey;
+  // A slow rig can take longer to answer than the poll interval; polls wait their turn.
+  const statusInFlight = React.useRef<string | null>(null);
 
-  const resetActiveNodeState = () => {
+  const resetRigState = () => {
     setStatus(null);
     setConfig(null);
     setStatusError(null);
-    setAutoConnectError(null);
   };
 
-  /** Checks a node answers with this token before it joins the fleet. */
-  const pair = React.useCallback(
-    async (next: SavedNodeConnection) => {
-      const clean = normalizeNode(next);
-      const testClient = createMissionControlClient(clean);
-      const nextHealth = await testClient.health();
-      const nextConfig = await testClient.getConfig();
-      const nextStatus = await testClient.status(nextConfig.observatory.defaultRigId);
-      commitFleet(addNode(fleetRef.current, clean));
-      setReachability((prev) => ({ ...prev, [clean.baseUrl]: { health: nextHealth, error: null } }));
-      setConfig(nextConfig.observatory);
-      setActiveRigId(nextStatus.rigId ?? nextConfig.observatory.defaultRigId);
-      setStatus(nextStatus);
-      setStatusError(null);
+  const connect = React.useCallback(
+    async (next: SavedServerConnection) => {
+      const clean = normalizeServer(next);
+      const paired = await verifyServer(clean);
+      resetRigState();
+      setNodes(paired);
+      setNodesError(null);
       setAutoConnectError(null);
+      commitSession({ server: clean });
     },
-    [commitFleet],
+    [commitSession],
   );
 
   React.useEffect(() => {
     let active = true;
     void (async () => {
-      const saved = await loadFleet();
+      const saved = await loadSession();
       if (!active) return;
-      fleetRef.current = saved;
-      setFleet(saved);
-      setActiveRigId(saved.activeRigId);
+      setSession(saved);
 
       if (Platform.OS === "web" && typeof globalThis.location !== "undefined") {
         const hashConnect = parseConnectHash(globalThis.location.hash, globalThis.location.origin);
@@ -149,7 +158,7 @@ export function NodeProvider({ children }: { readonly children: React.ReactNode 
           );
           setSuggestedOriginUrl(hashConnect.baseUrl);
           try {
-            await pair(hashConnect);
+            await connect(hashConnect);
           } catch (cause) {
             if (active) setAutoConnectError(errorText(cause));
           }
@@ -157,11 +166,10 @@ export function NodeProvider({ children }: { readonly children: React.ReactNode 
           const origin = globalThis.location.origin;
           try {
             const res = await fetch(`${origin}/health`);
-            if (res.ok && ((await res.json()) as NodeHealthResponse).ok && active) {
-              setSuggestedOriginUrl(origin);
-            }
+            const health = res.ok ? ((await res.json()) as { role?: string }) : null;
+            if (health?.role === "server" && active) setSuggestedOriginUrl(origin);
           } catch {
-            // Dev server or non-node origin: ignore.
+            // Dev server or another origin: nothing to suggest.
           }
         }
       }
@@ -170,125 +178,138 @@ export function NodeProvider({ children }: { readonly children: React.ReactNode 
     return () => {
       active = false;
     };
-  }, [pair]);
+  }, [connect]);
 
-  // Every paired node is checked so the rig switcher shows which rig PCs are up.
+  const refreshNodes = React.useCallback(async () => {
+    if (!server) return;
+    try {
+      const res = await server.listNodes();
+      setNodes(res.nodes);
+      setNodesError(null);
+    } catch (cause) {
+      setNodesError(errorText(cause));
+    }
+  }, [server]);
+
   React.useEffect(() => {
-    if (fleet.nodes.length === 0) return;
-    const abort = new AbortController();
-    const check = () => {
-      for (const node of fleet.nodes) {
-        void createMissionControlClient(node)
-          .health()
-          .then(
-            (health): NodeReachability => ({ health, error: null }),
-            (cause: unknown): NodeReachability => ({ health: null, error: errorText(cause) }),
-          )
-          .then((result) => {
-            if (!abort.signal.aborted) {
-              setReachability((prev) => ({ ...prev, [node.baseUrl]: result }));
-            }
-          });
-      }
-    };
-    check();
-    const timer = setInterval(check, FLEET_POLL_MS);
-    return () => {
-      abort.abort();
-      clearInterval(timer);
-    };
-  }, [fleet.nodes]);
+    if (!server) {
+      setNodes(null);
+      setNodesError(null);
+      return;
+    }
+    void refreshNodes();
+    const timer = setInterval(() => void refreshNodes(), NODES_POLL_MS);
+    return () => clearInterval(timer);
+  }, [server, refreshNodes]);
 
   const refreshConfig = React.useCallback(async () => {
     if (!client) return;
     try {
       const res = await client.getConfig();
-      if (clientRef.current !== client) return;
-      setConfig(res.observatory);
-      if (res.observatory.defaultRigId && activeRigId === undefined) {
-        setActiveRigId(res.observatory.defaultRigId);
-      }
+      if (clientRef.current === client) setConfig(res.observatory);
     } catch {
       // Errors surfaced via status polling.
     }
-  }, [client, activeRigId]);
+  }, [client]);
 
   const refreshStatus = React.useCallback(async () => {
-    if (!client) return;
-    const request = ++statusRequest.current;
+    if (!client || statusInFlight.current === rigKey) return;
+    statusInFlight.current = rigKey;
     setStatusLoading(true);
     try {
       const next = await client.status(activeRigId);
-      if (request !== statusRequest.current) return;
+      if (rigKeyRef.current !== rigKey) return;
       setStatus(next);
       setStatusError(null);
-      if (next.rigId && activeRigId === undefined) {
-        setActiveRigId(next.rigId);
-      }
     } catch (error) {
-      if (request === statusRequest.current) setStatusError(errorText(error));
+      if (rigKeyRef.current === rigKey) setStatusError(errorText(error));
     } finally {
-      setStatusLoading(false);
+      if (statusInFlight.current === rigKey) statusInFlight.current = null;
+      if (rigKeyRef.current === rigKey) setStatusLoading(false);
     }
-  }, [client, activeRigId]);
+  }, [client, activeRigId, rigKey]);
 
   React.useEffect(() => {
     if (!client) {
-      resetActiveNodeState();
+      resetRigState();
       return;
     }
     void refreshConfig();
     void refreshStatus();
-    const timer = setInterval(() => {
-      void refreshStatus();
-    }, STATUS_POLL_MS);
+    const timer = setInterval(() => void refreshStatus(), STATUS_POLL_MS);
     return () => clearInterval(timer);
   }, [client, refreshConfig, refreshStatus]);
 
   const selectRig = React.useCallback(
-    (baseUrl: string, rigId?: string) => {
-      const current = fleetRef.current;
-      if (!current.nodes.some((node) => node.baseUrl === baseUrl)) return;
-      if (current.activeBaseUrl !== baseUrl) resetActiveNodeState();
-      commitFleet({ nodes: current.nodes, activeBaseUrl: baseUrl, activeRigId: rigId });
+    (nodeId: string, rigId?: string) => {
+      if (!session.server) return;
+      if (nodeId !== activeNodeId) resetRigState();
       // The last rig's status must not show under the new rig's name while it loads.
       setStatus(null);
-      setActiveRigId(rigId);
+      commitSession({ server: session.server, nodeId, rigId });
     },
-    [commitFleet],
+    [session.server, activeNodeId, commitSession],
+  );
+
+  const setActiveRigId = React.useCallback(
+    (rigId: string | undefined) => {
+      if (activeNodeId) selectRig(activeNodeId, rigId);
+    },
+    [activeNodeId, selectRig],
+  );
+
+  const pairNode = React.useCallback(
+    async (link: string, token?: string) => {
+      if (!server) return;
+      const { node } = await server.pairNode(link.trim(), token?.trim() || undefined);
+      await refreshNodes();
+      selectRig(node.id, node.rigs[0]?.id);
+    },
+    [server, refreshNodes, selectRig],
   );
 
   const removeNode = React.useCallback(
-    (baseUrl: string) => {
-      const current = fleetRef.current;
-      if (current.activeBaseUrl === baseUrl) {
-        resetActiveNodeState();
-        setActiveRigId(undefined);
+    async (nodeId: string) => {
+      if (!server || !session.server) return;
+      await server.forgetNode(nodeId);
+      if (nodeId === activeNodeId) {
+        resetRigState();
+        commitSession({ server: session.server });
       }
-      commitFleet(without(current, baseUrl));
-      setReachability(({ [baseUrl]: _removed, ...rest }) => rest);
+      await refreshNodes();
     },
-    [commitFleet],
+    [server, session.server, activeNodeId, commitSession, refreshNodes],
   );
+
+  const disconnect = React.useCallback(() => {
+    resetRigState();
+    setNodes(null);
+    commitSession(EMPTY_SESSION);
+  }, [commitSession]);
 
   const value: NodeContextValue = {
     hydrated,
-    nodes: fleet.nodes,
-    reachability,
     connection,
+    server,
+    nodes,
+    nodesError,
+    activeNodeId,
     client,
-    health: connection ? (reachability[connection.baseUrl]?.health ?? null) : null,
-    suggestedOriginUrl,
     activeRigId,
+    activeRigKey: fleetRigKey(activeNodeId, activeRigId ?? status?.rigId),
     setActiveRigId,
+    suggestedOriginUrl,
     status,
     config,
     statusLoading,
     statusError,
     autoConnectError,
-    connect: pair,
+    connect,
+    disconnect,
     selectRig,
+    pairNode,
     removeNode,
+    refreshNodes,
     refreshStatus,
     refreshConfig,
   };

@@ -104,8 +104,8 @@
                        Value="1"
                        KeyPath="yes" />
         <Shortcut Id="OpenMissionControlShortcut"
-                  Name="Open Mission Control"
-                  Description="Open Mission Control web app with one-click login"
+                  Name="Show Mission Control pairing link"
+                  Description="Show the link that pairs this rig PC with your Mission Control server"
                   Target="[SystemFolder]wscript.exe"
                   Arguments='//B //Nologo "[INSTALLFOLDER]open-mission-control.vbs"'
                   WorkingDirectory="INSTALLFOLDER" />

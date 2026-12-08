@@ -14,7 +14,7 @@ use tokio::process::Command;
 use tokio::sync::{mpsc, Mutex};
 use uuid::Uuid;
 
-use crate::types::{
+use mission_control_node::types::{
     AgentChatRole, AgentChatTurn, AgentLoginSession, AgentLoginSessionState, AgentPromptRequest,
     AgentPromptResponse, AgentProviderKind, AgentProviderStatus, AgentStreamEvent,
 };
@@ -509,6 +509,17 @@ const PROVIDERS: &[ProviderDef] = &[
     },
 ];
 
+/// The server's MCP endpoint, defaulting tool calls to the rig the user has open.
+fn mcp_url(server_url: &str, rig: Option<&str>) -> String {
+    let base = format!("{server_url}/mcp");
+    match rig.map(str::trim).filter(|r| !r.is_empty()) {
+        Some(rig) => reqwest::Url::parse_with_params(&base, [("rig", rig)])
+            .map(|u| u.to_string())
+            .unwrap_or(base),
+        None => base,
+    }
+}
+
 pub type GetServerUrlFn = Arc<dyn Fn() -> String + Send + Sync>;
 pub type GetTokenFn =
     Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<String, String>> + Send>> + Send + Sync>;
@@ -945,7 +956,7 @@ impl AgentService {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(|id| format!("Target rig id: {id}. "))
+            .map(|id| format!("The user has rig {id} open; tools act on it unless you pass another rig from mc_fleet_rigs. "))
             .unwrap_or_default();
         let system_prompt = format!(
             "You are an observatory operations assistant for Mission Control. {rig_ctx}Use the mission-control MCP tools to inspect rig status, catalog targets, sequences, config, and equipment safely. Never slew or start an imaging sequence if the safety monitor reports unsafe conditions. When you suggest targets from mc_observatory_targets, put the fenced block it returns in your reply so the user sees them as cards. When the user should choose or adjust how a target is framed, call mc_observatory_frame and put the fenced block it returns in your reply."
@@ -980,7 +991,7 @@ impl AgentService {
             "mcpServers": {
                 "mission-control": {
                     "type": "http",
-                    "url": format!("{server_url}/mcp"),
+                    "url": mcp_url(&server_url, request.rig_id.as_deref()),
                     "headers": { "Authorization": format!("Bearer {token}") }
                 }
             }

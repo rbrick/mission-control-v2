@@ -61,4 +61,4 @@ jobs:
           shared-key: ci-${{ matrix.os }}
 
       - name: Run Rust tests
-        run: cargo test -p mission-control-node
+        run: cargo test --workspace

@@ -20,7 +20,9 @@ type MainTab = "observatory" | "targets" | "providers" | "agents";
 
 function MissionControlShell() {
   const { theme } = useUniwind();
-  const { hydrated, connection, activeRigId } = useNode();
+  const { hydrated, connection, nodes, activeNodeId, activeRigId } = useNode();
+  // With no rig PC paired yet there is nothing to drive; pairing one comes first.
+  const needsRigPc = nodes !== null && nodes.length === 0;
   const rigLabel = useActiveRigLabel();
   const [fleetOpen, setFleetOpen] = React.useState(false);
   const [tab, setTab] = React.useState<MainTab>("observatory");
@@ -78,7 +80,10 @@ function MissionControlShell() {
             <ConnectCard />
           ) : (
             <>
-            {fleetOpen ? <FleetPanel onClose={() => setFleetOpen(false)} /> : null}
+            {fleetOpen || needsRigPc ? <FleetPanel onClose={() => setFleetOpen(false)} /> : null}
+            {needsRigPc ? (
+              <AgentsView draft={agentDraft} />
+            ) : (
             <Tabs value={tab} onValueChange={(next) => setTab(next as MainTab)}>
               <TabsList className="mb-2 self-start">
                 <TabsTrigger value="observatory">
@@ -98,20 +103,21 @@ function MissionControlShell() {
               <TabsContent value="observatory">
                 {/* Keyed so each rig starts from its own state rather than the last one's. */}
                 <DashboardView
-                  key={`${connection.baseUrl}|${activeRigId ?? ""}`}
+                  key={`${activeNodeId ?? ""}|${activeRigId ?? ""}`}
                   onOpenProviders={() => setTab("providers")}
                 />
               </TabsContent>
               <TabsContent value="targets">
-                <TargetsAndSequencesView key={connection.baseUrl} onAskAgent={askAgent} />
+                <TargetsAndSequencesView key={activeNodeId} onAskAgent={askAgent} />
               </TabsContent>
               <TabsContent value="providers">
-                <ProvidersSettingsView key={connection.baseUrl} />
+                <ProvidersSettingsView key={activeNodeId} />
               </TabsContent>
               <TabsContent value="agents">
-                <AgentsView key={connection.baseUrl} draft={agentDraft} />
+                <AgentsView draft={agentDraft} />
               </TabsContent>
             </Tabs>
+            )}
             </>
           )}
         </View>

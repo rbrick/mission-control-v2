@@ -1,23 +1,23 @@
-import { parseFleet, type SavedFleet } from "./fleet";
+import { parseSession, type SavedSession } from "./fleet";
 
-export type { SavedFleet, SavedNodeConnection } from "./fleet";
+export type { SavedServerConnection, SavedSession } from "./fleet";
 
-const STORAGE_KEY = "mission_control_fleet_v1";
-const LEGACY_KEY = "mission_control_connection_v1";
+const STORAGE_KEY = "mission_control_session_v2";
+// Older builds paired with rig nodes directly; those links don't work against a server.
+const RETIRED_KEYS = ["mission_control_fleet_v1", "mission_control_connection_v1"];
 
-export async function loadFleet(): Promise<SavedFleet> {
+export async function loadSession(): Promise<SavedSession> {
   try {
-    const storage = globalThis.localStorage;
-    return parseFleet(storage?.getItem(STORAGE_KEY) ?? null, storage?.getItem(LEGACY_KEY) ?? null);
+    return parseSession(globalThis.localStorage?.getItem(STORAGE_KEY) ?? null);
   } catch {
-    return parseFleet(null, null);
+    return parseSession(null);
   }
 }
 
-export async function saveFleet(fleet: SavedFleet): Promise<void> {
+export async function saveSession(session: SavedSession): Promise<void> {
   try {
-    globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(fleet));
-    globalThis.localStorage?.removeItem(LEGACY_KEY);
+    globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(session));
+    for (const key of RETIRED_KEYS) globalThis.localStorage?.removeItem(key);
   } catch {
     // Ignore storage quota or SSR errors.
   }

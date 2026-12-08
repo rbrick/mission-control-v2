@@ -3,7 +3,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use async_trait::async_trait;
 use axum::extract::Request;
 use axum::http::StatusCode;
 use axum::routing::any;
@@ -13,10 +12,6 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, Notify};
 
-use mission_control_node::agents::{
-    AgentCommandResult, AgentExecutor, AgentProcessHandle, AgentService, GetServerUrlFn,
-    GetTokenFn,
-};
 use mission_control_node::config::load_node_config;
 use mission_control_node::discovery::DiscoverLocalOptions;
 use mission_control_node::server::{start_node_http_server, ServerOptions};
@@ -255,119 +250,9 @@ async fn start_mock_indi() -> MockIndi {
     }
 }
 
-type CallbackPair = (
-    Arc<dyn Fn(String) + Send + Sync>,
-    Arc<dyn Fn(Option<i32>) + Send + Sync>,
-);
-
-struct MockExecutor {
-    login_callbacks: Arc<Mutex<Option<CallbackPair>>>,
-}
-
-struct MockProcessHandle;
-
-impl AgentProcessHandle for MockProcessHandle {
-    fn kill(&self) {}
-}
-
-#[async_trait]
-impl AgentExecutor for MockExecutor {
-    async fn resolve_executable(&self, candidates: &[&str]) -> Option<String> {
-        if candidates.contains(&"claude") {
-            Some("/usr/local/bin/claude".to_string())
-        } else {
-            None
-        }
-    }
-
-    async fn run_command(
-        &self,
-        _executable: &str,
-        args: &[&str],
-        _timeout: Duration,
-    ) -> AgentCommandResult {
-        if args.first() == Some(&"--version") {
-            return AgentCommandResult {
-                stdout: "2.1.0".to_string(),
-                stderr: String::new(),
-                exit_code: 0,
-            };
-        }
-        if args.len() >= 2 && args[0] == "auth" && args[1] == "status" {
-            return AgentCommandResult {
-                stdout: json!({
-                    "loggedIn": true,
-                    "email": "astro@example.com",
-                    "authMethod": "claude.ai",
-                    "subscriptionType": "pro"
-                })
-                .to_string(),
-                stderr: String::new(),
-                exit_code: 0,
-            };
-        }
-        if args.first() == Some(&"-p") {
-            return AgentCommandResult {
-                stdout: json!({ "result": "M42 is currently at 48 deg altitude." }).to_string(),
-                stderr: String::new(),
-                exit_code: 0,
-            };
-        }
-        AgentCommandResult {
-            stdout: String::new(),
-            stderr: String::new(),
-            exit_code: 0,
-        }
-    }
-
-    fn spawn_command(
-        &self,
-        _executable: &str,
-        _args: &[&str],
-        on_output: Arc<dyn Fn(String) + Send + Sync>,
-        on_exit: Arc<dyn Fn(Option<i32>) + Send + Sync>,
-    ) -> Box<dyn AgentProcessHandle> {
-        let holder = Arc::clone(&self.login_callbacks);
-        tokio::spawn(async move {
-            *holder.lock().await = Some((on_output, on_exit));
-        });
-        Box::new(MockProcessHandle)
-    }
-
-    fn spawn_streaming(
-        &self,
-        _executable: &str,
-        args: &[&str],
-        on_stdout_line: Arc<dyn Fn(String) + Send + Sync>,
-        _on_stderr: Arc<dyn Fn(String) + Send + Sync>,
-        on_exit: Arc<dyn Fn(Option<i32>) + Send + Sync>,
-    ) -> Box<dyn AgentProcessHandle> {
-        assert!(args.contains(&"stream-json"), "streaming asks Claude for stream-json");
-        let lines = [
-            json!({ "type": "system", "subtype": "init" }),
-            json!({ "type": "stream_event", "event": { "type": "content_block_delta", "delta": { "type": "text_delta", "text": "Checking " } } }),
-            json!({ "type": "stream_event", "event": { "type": "content_block_start", "content_block": { "type": "tool_use", "name": "mcp__mission-control__mc_observatory_status" } } }),
-            json!({ "type": "stream_event", "event": { "type": "content_block_delta", "delta": { "type": "text_delta", "text": "M42 is at 48 deg." } } }),
-            json!({ "type": "result", "subtype": "success", "result": "M42 is at 48 deg.", "session_id": "sess-1" }),
-        ];
-        for line in lines {
-            on_stdout_line(line.to_string());
-        }
-        on_exit(Some(0));
-        Box::new(MockProcessHandle)
-    }
-}
-
 #[tokio::test]
-async fn serves_multi_provider_mcp_agents_static_web_and_ws_auth() {
+async fn serves_multi_provider_rigs_mcp_and_ws_auth() {
     let temp_dir = tempfile::tempdir().unwrap();
-    let web_dir = tempfile::tempdir().unwrap();
-    tokio::fs::write(
-        web_dir.path().join("index.html"),
-        "<!doctype html><html><body>Mission Control</body></html>",
-    )
-    .await
-    .unwrap();
 
     let nina = start_mock_nina("Wide", vec!["L", "Ha"]).await;
     let ascom = start_mock_ascom().await;
@@ -386,44 +271,19 @@ async fn serves_multi_provider_mcp_agents_static_web_and_ws_auth() {
         }),
     ));
 
-    let login_callbacks: Arc<Mutex<Option<CallbackPair>>> = Arc::new(Mutex::new(None));
-    let base_dir_path = temp_dir.path().to_path_buf();
-    let server_url_holder = Arc::new(std::sync::RwLock::new(String::new()));
-    let url_getter = Arc::clone(&server_url_holder);
-    let get_server_url: GetServerUrlFn = Arc::new(move || url_getter.read().unwrap().clone());
-    let tok_dir = base_dir_path.clone();
-    let get_token: GetTokenFn = Arc::new(move || {
-        let dir = tok_dir.clone();
-        Box::pin(async move { load_node_config(&dir).await.map(|c| c.token) })
-    });
-
-    let agents = Arc::new(AgentService::with_executor(
-        base_dir_path.clone(),
-        base_dir_path.clone(),
-        HashMap::new(),
-        get_server_url,
-        get_token,
-        Arc::new(MockExecutor {
-            login_callbacks: Arc::clone(&login_callbacks),
-        }),
-    ));
-
     let mut started = start_node_http_server(ServerOptions {
         rig: Arc::clone(&rig),
-        agents: Some(Arc::clone(&agents)),
         port: 0,
         host: "127.0.0.1".to_string(),
-        web_dir: Some(web_dir.path().to_path_buf()),
     })
     .await
     .unwrap();
-    *server_url_holder.write().unwrap() = started.url.clone();
 
-    let config = load_node_config(&base_dir_path).await.unwrap();
+    let config = load_node_config(temp_dir.path()).await.unwrap();
     let client = reqwest::Client::new();
     let auth_header = format!("Bearer {}", config.token);
 
-    // 1. CORS preflight & static web UI
+    // 1. CORS preflight & landing page
     let preflight = client
         .request(
             reqwest::Method::OPTIONS,
@@ -443,7 +303,7 @@ async fn serves_multi_provider_mcp_agents_static_web_and_ws_auth() {
 
     let index_res = client.get(format!("{}/", started.url)).send().await.unwrap();
     assert_eq!(index_res.status(), StatusCode::OK);
-    assert!(index_res.text().await.unwrap().contains("Mission Control"));
+    assert!(index_res.text().await.unwrap().contains("rig node"));
 
     let health_res: Value = client
         .get(format!("{}/health", started.url))
@@ -454,7 +314,7 @@ async fn serves_multi_provider_mcp_agents_static_web_and_ws_auth() {
         .await
         .unwrap();
     assert_eq!(health_res["ok"], true);
-    assert_eq!(health_res["webServed"], true);
+    assert_eq!(health_res["role"], "node");
 
     let unauth_res = client
         .get(format!("{}/api/observatory/status", started.url))
@@ -723,116 +583,6 @@ async fn serves_multi_provider_mcp_agents_static_web_and_ws_auth() {
     assert_eq!(inner["target"], "M42");
     assert_eq!(inner["positionAngleDeg"], 90.0);
 
-    // 6. Agents endpoints: providers, login URL streaming, prompt
-    let providers_res: Value = client
-        .get(format!("{}/api/agents/providers", started.url))
-        .header("authorization", &auth_header)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let claude = providers_res["providers"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|p| p["id"] == "claude")
-        .unwrap();
-    assert_eq!(claude["authenticated"], true);
-    assert_eq!(claude["accountLabel"], "astro@example.com");
-
-    let login_start: Value = client
-        .post(format!("{}/api/agents/login", started.url))
-        .header("authorization", &auth_header)
-        .json(&json!({ "provider": "claude" }))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(login_start["state"], "pending");
-    let session_id = login_start["id"].as_str().unwrap();
-
-    // Wait briefly until MockExecutor's spawn stores callbacks, then fire output & exit
-    let mut fired = false;
-    for _ in 0..40 {
-        if let Some((ref on_out, ref on_exit)) = *login_callbacks.lock().await {
-            on_out("Open https://claude.ai/oauth/authorize?code=123 to continue\n".to_string());
-            on_exit(Some(0));
-            fired = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert!(fired, "MockExecutor callbacks were not registered");
-
-    let mut login_poll = json!({});
-    for _ in 0..40 {
-        login_poll = client
-            .get(format!(
-                "{}/api/agents/login/{}",
-                started.url, session_id
-            ))
-            .header("authorization", &auth_header)
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        if login_poll["state"] == "succeeded" {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert_eq!(login_poll["state"], "succeeded");
-    assert_eq!(
-        login_poll["loginUrl"],
-        "https://claude.ai/oauth/authorize?code=123"
-    );
-
-    let prompt_res: Value = client
-        .post(format!("{}/api/agents/prompt", started.url))
-        .header("authorization", &auth_header)
-        .json(&json!({ "provider": "claude", "prompt": "How high is M42?", "rigId": "nina-1" }))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert!(prompt_res["reply"].as_str().unwrap().contains("48 deg"));
-
-    let stream_res = client
-        .post(format!("{}/api/agents/prompt/stream", started.url))
-        .header("authorization", &auth_header)
-        .json(&json!({ "provider": "claude", "prompt": "How high is M42?" }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(
-        stream_res.headers()["content-type"].to_str().unwrap(),
-        "application/x-ndjson"
-    );
-    let events: Vec<Value> = stream_res
-        .text()
-        .await
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    assert_eq!(
-        events,
-        vec![
-            json!({ "type": "text", "text": "Checking " }),
-            json!({ "type": "tool", "name": "mcp__mission-control__mc_observatory_status" }),
-            json!({ "type": "text", "text": "M42 is at 48 deg." }),
-            json!({ "type": "done", "reply": "M42 is at 48 deg.", "sessionId": "sess-1", "durationMs": events[3]["durationMs"] }),
-        ]
-    );
-
     // 7. WebSocket camera rejects unauthenticated connections with 401
     let ws_err = tokio_tungstenite::connect_async(format!(
         "ws://127.0.0.1:{}/ws/observatory/camera",
@@ -847,7 +597,6 @@ async fn serves_multi_provider_mcp_agents_static_web_and_ws_auth() {
         other => panic!("Expected HTTP 401 on WS handshake, got: {other:?}"),
     }
 
-    agents.dispose().await;
     started.close().await;
     rig.dispose().await;
 }

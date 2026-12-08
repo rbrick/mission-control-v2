@@ -28,15 +28,17 @@ pub enum UpdateOutcome {
     Updated { from: String, to: String, path: PathBuf },
 }
 
-/// The release asset holding this platform's bare executable.
-pub fn platform_asset() -> Option<&'static str> {
-    match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("windows", "x86_64") => Some("mission-control-node-windows-x64.exe"),
-        ("linux", "x86_64") => Some("mission-control-node-linux-x64"),
-        ("linux", "aarch64") => Some("mission-control-node-linux-arm64"),
-        ("macos", "aarch64") => Some("mission-control-node-macos-arm64"),
-        _ => None,
-    }
+/// The release asset holding this platform's bare executable of `binary`
+/// (`mission-control-node` or `mission-control-server`).
+pub fn platform_asset(binary: &str) -> Option<String> {
+    let suffix = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "x86_64") => "windows-x64.exe",
+        ("linux", "x86_64") => "linux-x64",
+        ("linux", "aarch64") => "linux-arm64",
+        ("macos", "aarch64") => "macos-arm64",
+        _ => return None,
+    };
+    Some(format!("{binary}-{suffix}"))
 }
 
 fn parse_version(raw: &str) -> Option<(u64, u64, u64)> {
@@ -125,13 +127,15 @@ pub async fn replace_executable(target: &Path, bytes: &[u8]) -> Result<(), Strin
 }
 
 pub async fn run_update(
+    binary: &str,
     repo: &str,
     token: Option<&str>,
     check_only: bool,
 ) -> Result<UpdateOutcome, String> {
     let current = env!("CARGO_PKG_VERSION").to_string();
-    let asset_name = platform_asset()
+    let asset_name = platform_asset(binary)
         .ok_or_else(|| "No prebuilt release for this platform; build from source.".to_string())?;
+    let asset_name = asset_name.as_str();
     let http = client()?;
     let res = with_auth(
         http.get(format!("https://api.github.com/repos/{repo}/releases/latest")),

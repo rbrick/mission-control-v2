@@ -20,7 +20,7 @@ export function AgentsView({
 }: {
   readonly draft?: { readonly text: string; readonly nonce: number } | undefined;
 }) {
-  const { client, activeRigId } = useNode();
+  const { server: client } = useNode();
   const [providers, setProviders] = React.useState<ReadonlyArray<AgentProviderStatus>>([]);
   const [loading, setLoading] = React.useState(false);
   const [activeLogin, setActiveLogin] = React.useState<AgentLoginSession | null>(null);
@@ -104,7 +104,7 @@ export function AgentsView({
               <CardTitle>Local Agent Providers</CardTitle>
             </View>
             <CardDescription>
-              Uses provider CLIs installed on the node machine (Claude Code, Codex, OpenCode, Gemini
+              Uses provider CLIs installed on your Mission Control server (Claude Code, Codex, OpenCode, Gemini
               CLI).
             </CardDescription>
           </View>

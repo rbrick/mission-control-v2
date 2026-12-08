@@ -124,31 +124,10 @@ export interface MissionControlClient {
   readonly patchConfig: (
     patch: Partial<ObservatorySettings>,
   ) => Promise<{ readonly observatory: ObservatorySettings }>;
-  readonly listAgentProviders: (
-    signal?: AbortSignal,
-  ) => Promise<{ readonly providers: ReadonlyArray<AgentProviderStatus> }>;
-  readonly startAgentLogin: (provider: AgentProviderKind) => Promise<AgentLoginSession>;
-  readonly getAgentLogin: (
-    sessionId: string,
-    signal?: AbortSignal,
-  ) => Promise<AgentLoginSession>;
-  readonly cancelAgentLogin: (sessionId: string) => Promise<AgentLoginSession>;
-  readonly logoutAgent: (
-    provider: AgentProviderKind,
-  ) => Promise<{ readonly ok: boolean; readonly detail?: string }>;
-  readonly promptAgent: (request: AgentPromptRequest) => Promise<AgentPromptResponse>;
-  /** Runs a turn, calling `onEvent` as text and tool use arrive; resolves after the last event. */
-  readonly streamAgentPrompt: (
-    request: AgentPromptRequest,
-    onEvent: (event: AgentStreamEvent) => void,
-    signal?: AbortSignal,
-  ) => Promise<void>;
   readonly cameraStreamUrl: (rigId?: string) => string;
 }
 
-export function createMissionControlClient(
-  options: MissionControlClientOptions,
-): MissionControlClient {
+function createRequester(options: MissionControlClientOptions) {
   const baseUrl = options.baseUrl.replace(/\/+$/, "");
   const fetchImpl = options.fetch ?? globalThis.fetch;
 
@@ -210,6 +189,17 @@ export function createMissionControlClient(
     return (parsed ?? {}) as T;
   };
 
+  return { baseUrl, fetchImpl, buildUrl, requestJson };
+}
+
+/**
+ * A rig node's own API. Apps reach it through the Mission Control server's relay
+ * (`ServerClient.rig`), which adds the node's token.
+ */
+export function createMissionControlClient(
+  options: MissionControlClientOptions,
+): MissionControlClient {
+  const { baseUrl, requestJson } = createRequester(options);
   return {
     baseUrl,
     health: (signal) => requestJson("GET", "/health", { auth: false, signal }),
@@ -294,6 +284,73 @@ export function createMissionControlClient(
       requestJson("PATCH", "/api/observatory/config", {
         body: { observatory: patch },
       }),
+    cameraStreamUrl: (rigId) =>
+      observatoryCameraStreamUrl({ baseUrl, token: options.token, rigId }),
+  };
+}
+
+export interface ServerHealthResponse {
+  readonly ok: boolean;
+  readonly version: string;
+  /** `server` for a Mission Control server, `node` for a rig node (older nodes omit it). */
+  readonly role?: "server" | "node" | undefined;
+}
+
+/** A rig PC the server has paired, with what it reported just now. */
+export interface PairedNode {
+  readonly id: string;
+  readonly url: string;
+  readonly reachable: boolean;
+  readonly version?: string | undefined;
+  readonly rigs: ReadonlyArray<ObservatoryRigSummary>;
+  readonly error?: string | undefined;
+}
+
+/** The Mission Control server: paired rig PCs, the relay to each, and the AI agents. */
+export interface ServerClient {
+  readonly baseUrl: string;
+  readonly health: (signal?: AbortSignal) => Promise<ServerHealthResponse>;
+  readonly listNodes: (signal?: AbortSignal) => Promise<{ readonly nodes: ReadonlyArray<PairedNode> }>;
+  /** `url` may be the node's whole pairing link, in which case `token` can be left out. */
+  readonly pairNode: (url: string, token?: string) => Promise<{ readonly node: PairedNode }>;
+  readonly forgetNode: (nodeId: string) => Promise<{ readonly ok: boolean }>;
+  /** The given rig PC's API, relayed through this server. */
+  readonly rig: (nodeId: string) => MissionControlClient;
+  readonly listAgentProviders: (
+    signal?: AbortSignal,
+  ) => Promise<{ readonly providers: ReadonlyArray<AgentProviderStatus> }>;
+  readonly startAgentLogin: (provider: AgentProviderKind) => Promise<AgentLoginSession>;
+  readonly getAgentLogin: (
+    sessionId: string,
+    signal?: AbortSignal,
+  ) => Promise<AgentLoginSession>;
+  readonly cancelAgentLogin: (sessionId: string) => Promise<AgentLoginSession>;
+  readonly logoutAgent: (
+    provider: AgentProviderKind,
+  ) => Promise<{ readonly ok: boolean; readonly detail?: string }>;
+  readonly promptAgent: (request: AgentPromptRequest) => Promise<AgentPromptResponse>;
+  /** Runs a turn, calling `onEvent` as text and tool use arrive; resolves after the last event. */
+  readonly streamAgentPrompt: (
+    request: AgentPromptRequest,
+    onEvent: (event: AgentStreamEvent) => void,
+    signal?: AbortSignal,
+  ) => Promise<void>;
+}
+
+export function createServerClient(options: MissionControlClientOptions): ServerClient {
+  const { baseUrl, fetchImpl, buildUrl, requestJson } = createRequester(options);
+  return {
+    baseUrl,
+    health: (signal) => requestJson("GET", "/health", { auth: false, signal }),
+    listNodes: (signal) => requestJson("GET", "/api/nodes", { signal }),
+    pairNode: (url, token) =>
+      requestJson("POST", "/api/nodes", { body: token ? { url, token } : { url } }),
+    forgetNode: (nodeId) => requestJson("DELETE", `/api/nodes/${encodeURIComponent(nodeId)}`),
+    rig: (nodeId) =>
+      createMissionControlClient({
+        ...options,
+        baseUrl: `${baseUrl}/api/nodes/${encodeURIComponent(nodeId)}`,
+      }),
     listAgentProviders: (signal) => requestJson("GET", "/api/agents/providers", { signal }),
     startAgentLogin: (provider) =>
       requestJson("POST", "/api/agents/login", {
@@ -353,7 +410,5 @@ export function createMissionControlClient(
         if (done) return;
       }
     },
-    cameraStreamUrl: (rigId) =>
-      observatoryCameraStreamUrl({ baseUrl, token: options.token, rigId }),
   };
 }
