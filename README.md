@@ -1,30 +1,27 @@
 # Mission Control v2
 
-Standalone observatory control node and universal React Native frontend (Web, iOS, and Android) supporting **NINA**, **ASCOM Alpaca**, and **INDI**, live H.264 pier camera streaming, deep-sky target planning, and local-machine AI agent login + MCP tool access.
+Standalone Rust observatory control node (single self-contained executable with embedded web UI) and universal React Native frontend (Web, iOS, and Android) supporting **NINA**, **ASCOM Alpaca**, and **INDI**, live H.264 pier camera streaming, deep-sky target planning, and local-machine AI agent login + MCP tool access.
 
 ## Architecture
 
-- **`apps/node`** (`@mission-control/node`) — Lightweight Node HTTP + WebSocket + MCP server exposing the observatory protocol, multi-provider rig drivers, zero-config local discovery, deep-sky target planner, RTSP-to-WebSocket H.264 pier camera streamer, local agent CLI authentication/prompt bridge, and static web asset hosting.
+- **`crates/node`** (`mission-control-node`) — Self-contained Rust binary (Axum HTTP/WebSocket + MCP server) embedding the built Expo web UI (`MISSION_CONTROL_EMBED_WEB=1`). Exposes multi-provider rig drivers (**NINA Advanced API v2**, **ASCOM Alpaca REST v1**, **INDI XML-over-TCP**), zero-config local discovery, deep-sky catalog & night planner, RTSP/RTP H.264 pier camera streamer, and local agent CLI login/prompt bridge. Requires **zero Node.js runtime** to run.
 - **`apps/app`** (`@mission-control/app`) — Single consolidated Expo / React Native universal app targeting **Web, iOS, and Android**, styled with **Tailwind CSS v4 (Uniwind)** and **shadcn/ui** components (`@rn-primitives/*`, `class-variance-authority`, `lucide-react-native`).
-- **`packages/protocol`** (`@mission-control/protocol`) — Shared Effect Schemas, fMP4 muxer, camera WebSocket helper, and typed Fetch API client.
-- **`packages/core`** (`@mission-control/core`) — Pure `ObservatoryDriver` service contract, bundled deep-sky catalog, night planner, framing geometry, and Sesame target resolver.
-- **`packages/provider-nina`** (`@mission-control/provider-nina`) — NINA Advanced API v2 driver, sequence builder, and sequential frame preview queue.
-- **`packages/provider-ascom`** (`@mission-control/provider-ascom`) — ASCOM Alpaca REST API v1 driver with device auto-discovery.
-- **`packages/provider-indi`** (`@mission-control/provider-indi`) — Streaming INDI XML-over-TCP driver (`port 7624`).
-- **`packages/camera`** (`@mission-control/camera`) — Interleaved RTSP/RTP H.264 depacketizer.
+- **`packages/protocol`** (`@mission-control/protocol`) — Shared TypeScript/Effect Schemas, fMP4 muxer, camera WebSocket helper, and typed Fetch API client used by `@mission-control/app`.
 
 ## Easy Node Setup & Install
 
-### Option 1: Portable Bundle (double-click / zero build tools)
+### Option 1: Portable Standalone Binary (zero Node.js / zero runtime dependencies)
 
-Build or download `mission-control-node.zip` (`pnpm run package:node` creates `dist-release/mission-control-node/`), extract it on your observatory PC (only Node.js 22+ is required):
+Download or build the release package (`pnpm run package:node` outputs `dist-release/mission-control-node/`), extract it on your observatory PC, and run:
 
-- **Windows:** double-click `start-node.cmd` (starts the node, auto-detects NINA/Alpaca/INDI, and opens your browser with a one-click `#token=` connect link).
+- **Windows:** double-click `start-node.cmd` (runs `mission-control-node.exe serve --open`, auto-detects NINA/Alpaca/INDI, and opens your browser with a one-click `#token=` connect link).
 - **Linux / Raspberry Pi / macOS:** run `./start-node.sh`.
+
+You can also run the single `mission-control-node` binary directly from any directory — the entire web UI is compiled inside it.
 
 ### Option 2: Background Service Installer
 
-Installs the bundled node + web app as a background service on port `3790`, puts `mission-control-node` on your `PATH`, runs auto-detection (`setup`), and prints your one-click local & LAN/Tailscale connect URLs:
+Installs `mission-control-node` to your user bin directory (`%LOCALAPPDATA%\mission-control-node\bin` on Windows or `~/.local/bin` on Linux/macOS), registers a hidden auto-start service on port `3790`, runs auto-detection (`setup`), and prints your one-click local & LAN/Tailscale connect URLs:
 
 - **Windows (PowerShell):**
   ```powershell
@@ -39,7 +36,7 @@ Installs the bundled node + web app as a background service on port `3790`, puts
   ./scripts/install-node.sh --uninstall
   ```
 
-Both installers automatically prefer an adjacent portable bundle (`dist/bin.mjs` + `web/`) or GitHub release archive before falling back to a source build (`-FromSource` / `--from-source`).
+Both installers automatically prefer an adjacent binary or GitHub release asset before falling back to a source build (`-FromSource` / `--from-source`).
 
 ## Auto-Detection & One-Click Connect
 
@@ -59,18 +56,22 @@ pnpm install
 ### Build & Run Locally
 
 ```bash
-pnpm run dev:node     # Start node server from TypeScript source
+pnpm run test:node    # Run Rust unit + integration tests (cargo test)
+pnpm run dev:node     # Build and run Rust node from source
 pnpm run dev:web      # Expo Web dev server
 pnpm run dev:app      # Expo Go / Dev Client (iOS & Android)
-pnpm run package:node # Build node + web and assemble dist-release/mission-control-node.zip
+pnpm run build        # Export Expo web UI + compile embedded Rust node binary
+pnpm run package:node # Package standalone single-binary bundle in dist-release/
 ```
+
+On Windows hosts without a native MSVC linker, pass `--wsl` to package via WSL Ubuntu (`node scripts/package-node.mjs --wsl`).
 
 ### Verify & Test
 
 ```bash
 pnpm run typecheck
-vp test run
-pnpm run build
+pnpm run test
+pnpm run test:node
 ```
 
 ## Supported Observatory Providers
@@ -83,7 +84,7 @@ pnpm run build
 
 ## Local Agent Login & MCP
 
-`apps/node` inspects locally installed agent CLIs (`claude`, `codex`, `opencode`, `gemini`) passively on the host machine without storing external cloud credentials:
+`crates/node` inspects locally installed agent CLIs (`claude`, `codex`, `opencode`, `gemini`) passively on the host machine without storing external cloud credentials:
 
 - **Sign in** triggers the provider's official local login CLI (e.g. `claude auth login`, `codex login`, `opencode auth login`) and streams any browser OAuth URL to the UI.
 - **Observatory Assistant** prompts use `--mcp-config` pointing back at `http://127.0.0.1:<port>/mcp` with the node's Bearer token so the agent can call `mc_observatory_*` tools directly (including `mc_observatory_discover`).

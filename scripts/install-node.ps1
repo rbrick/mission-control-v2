@@ -1,10 +1,10 @@
-# Installs, updates, or uninstalls Mission Control Node on a Windows telescope PC.
+# Installs, updates, or uninstalls the standalone Mission Control Node binary on a Windows telescope PC.
 #
 # In PowerShell:
 #   powershell -ExecutionPolicy Bypass -File .\install-node.ps1
 #
 # Re-run to update. Data lives in %USERPROFILE%\.mission-control and the service runs hidden on
-# port 3790. Pass -Open to launch the one-click web UI after setup, or -Uninstall to remove.
+# port 3790. Pass -Open to launch the embedded web UI after setup, or -Uninstall to remove.
 
 param(
   [int]$Port = 3790,
@@ -24,13 +24,11 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$VitePlusBin = Join-Path $env:LOCALAPPDATA "vite-plus\bin"
 $SourceDir = Join-Path $InstallDir "src"
-$DistDir = Join-Path $InstallDir "dist"
-$WebDir = Join-Path $InstallDir "web"
 $BinDir = Join-Path $InstallDir "bin"
 $CameraDir = Join-Path $InstallDir "tools\astrocam-rtsp"
-$ServerEntry = Join-Path $DistDir "bin.mjs"
+$ServerExe = Join-Path $BinDir "mission-control-node.exe"
+$LegacyEntry = Join-Path $InstallDir "dist\bin.mjs"
 $CameraExe = Join-Path $CameraDir "astrocam-rtsp.exe"
 
 function Write-Step([string]$Message) { Write-Host "`n==> $Message" -ForegroundColor Cyan }
@@ -38,7 +36,7 @@ function Write-Step([string]$Message) { Write-Host "`n==> $Message" -ForegroundC
 function Update-SessionPath {
   $machine = [Environment]::GetEnvironmentVariable("Path", "Machine")
   $user = [Environment]::GetEnvironmentVariable("Path", "User")
-  $env:Path = "$VitePlusBin;$BinDir;$machine;$user"
+  $env:Path = "$BinDir;$CameraDir;$machine;$user"
 }
 
 function Invoke-Checked([string]$File, [string[]]$Arguments) {
@@ -48,8 +46,10 @@ function Invoke-Checked([string]$File, [string[]]$Arguments) {
 
 function Stop-RunningProcesses {
   Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+  Get-Process -Name "mission-control-node" -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -eq $ServerExe } | Stop-Process -Force -ErrorAction SilentlyContinue
   Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" -ErrorAction SilentlyContinue |
-    Where-Object { $_.CommandLine -and $_.CommandLine.Contains($ServerEntry) } |
+    Where-Object { $_.CommandLine -and $_.CommandLine.Contains($LegacyEntry) } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
   Get-Process -Name "astrocam-rtsp" -ErrorAction SilentlyContinue |
     Where-Object { $_.Path -eq $CameraExe } | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -74,19 +74,10 @@ function Add-ToUserPath([string]$Entry) {
   }
 }
 
-function Copy-StagePayload([string]$StageDir) {
-  $foundEntry = Get-ChildItem -Path $StageDir -Filter "bin.mjs" -Recurse | Select-Object -First 1
-  if ($null -eq $foundEntry) { return $false }
-  $stageDist = $foundEntry.DirectoryName
-  $parentDir = Split-Path $stageDist -Parent
-  $candidateWeb = Join-Path $parentDir "web"
-  if (-not (Test-Path (Join-Path $candidateWeb "index.html"))) {
-    return $false
-  }
-  Copy-Item -Force "$stageDist\*" $DistDir
-  Remove-Item -Recurse -Force $WebDir -ErrorAction SilentlyContinue
-  New-Item -ItemType Directory -Force -Path $WebDir | Out-Null
-  Copy-Item -Recurse -Force "$candidateWeb\*" $WebDir
+function Copy-StageBinary([string]$StageDir) {
+  $foundExe = Get-ChildItem -Path $StageDir -Filter "mission-control-node*.exe" -Recurse | Select-Object -First 1
+  if ($null -eq $foundExe) { return $false }
+  Copy-Item -Force $foundExe.FullName $ServerExe
   return $true
 }
 
@@ -108,104 +99,104 @@ if ($Uninstall) {
 }
 
 Write-Step "Preparing installation directory $InstallDir"
-New-Item -ItemType Directory -Force -Path $InstallDir, $DistDir, $WebDir, $BinDir, $BaseDir, $CameraDir | Out-Null
+New-Item -ItemType Directory -Force -Path $InstallDir, $BinDir, $BaseDir, $CameraDir | Out-Null
 Stop-RunningProcesses
-
-if (-not (Get-Command node -ErrorAction SilentlyContinue) -and -not (Get-Command vp -ErrorAction SilentlyContinue)) {
-  Write-Step "Installing Vite+ (provides Node 22+)"
-  Invoke-RestMethod https://vite.plus/ps1 | Invoke-Expression
-  Update-SessionPath
-}
-
-$Node = Join-Path $VitePlusBin "node.exe"
-if (-not (Test-Path $Node)) { $Node = (Get-Command node).Source }
+Remove-Item -Recurse -Force (Join-Path $InstallDir "dist"), (Join-Path $InstallDir "web") -ErrorAction SilentlyContinue
 
 $InstalledPayload = $false
 
-# 1. Local prebuilt bundle beside script, or built workspace checkout
+# 1. Local prebuilt standalone binary beside script or inside workspace
 if (-not $FromSource -and $ReleaseUrl -eq "") {
   $ScriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
-  $SiblingDist = Join-Path $ScriptDir "dist\bin.mjs"
-  $SiblingWeb = Join-Path $ScriptDir "web\index.html"
   $RepoRoot = Split-Path $ScriptDir -Parent
-  $RepoDist = Join-Path $RepoRoot "apps\node\dist\bin.mjs"
-  $RepoWeb = Join-Path $RepoRoot "apps\app\dist\index.html"
-
-  if ((Test-Path $SiblingDist) -and (Test-Path $SiblingWeb)) {
-    Write-Step "Installing from local portable bundle ($ScriptDir)"
-    Copy-Item -Force $SiblingDist $ServerEntry
-    Remove-Item -Recurse -Force $WebDir -ErrorAction SilentlyContinue
-    New-Item -ItemType Directory -Force -Path $WebDir | Out-Null
-    Copy-Item -Recurse -Force (Join-Path $ScriptDir "web\*") $WebDir
-    $InstalledPayload = $true
-  } elseif ((Test-Path $RepoDist) -and (Test-Path $RepoWeb)) {
-    Write-Step "Installing from local built workspace ($RepoRoot)"
-    Copy-Item -Force $RepoDist $ServerEntry
-    Remove-Item -Recurse -Force $WebDir -ErrorAction SilentlyContinue
-    New-Item -ItemType Directory -Force -Path $WebDir | Out-Null
-    Copy-Item -Recurse -Force (Join-Path $RepoRoot "apps\app\dist\*") $WebDir
-    $InstalledPayload = $true
+  $LocalCandidates = @(
+    (Join-Path $ScriptDir "mission-control-node.exe"),
+    (Join-Path $ScriptDir "dist-release\mission-control-node\mission-control-node.exe"),
+    (Join-Path $RepoRoot "dist-release\mission-control-node\mission-control-node.exe"),
+    (Join-Path $RepoRoot "target\release\mission-control-node.exe")
+  )
+  foreach ($Candidate in $LocalCandidates) {
+    if (Test-Path $Candidate) {
+      Write-Step "Installing from local binary ($Candidate)"
+      Copy-Item -Force $Candidate $ServerExe
+      $InstalledPayload = $true
+      break
+    }
   }
 }
 
-# 2. Release zip download (-ReleaseUrl, gh release download, or GitHub Releases API)
+# 2. Release binary or zip download (-ReleaseUrl, gh release download, or GitHub Releases API)
 if (-not $InstalledPayload -and -not $FromSource) {
-  $ArchivePath = Join-Path $env:TEMP ("mc-node-" + [guid]::NewGuid().ToString("N") + ".zip")
   $StageDir = Join-Path $env:TEMP ("mc-node-stage-" + [guid]::NewGuid().ToString("N"))
   try {
     New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
-    $DownloadedZip = $null
+    $DownloadedFile = $null
 
     if ($ReleaseUrl -ne "") {
-      Write-Step "Downloading prebuilt bundle from $ReleaseUrl"
-      Invoke-WebRequest $ReleaseUrl -OutFile $ArchivePath
-      $DownloadedZip = $ArchivePath
+      Write-Step "Downloading prebuilt node from $ReleaseUrl"
+      $FileName = if ($ReleaseUrl -match "\.zip(\?.*)?$") { "release.zip" } else { "mission-control-node.exe" }
+      $DownloadedFile = Join-Path $StageDir $FileName
+      Invoke-WebRequest $ReleaseUrl -OutFile $DownloadedFile
     } else {
       $RepoSlug = $null
       if ($RepoUrl -match "github\.com[:/]([^/]+/[^/.]+?)(\.git)?$") {
         $RepoSlug = $Matches[1]
       }
+      $AssetNames = @("mission-control-node-windows-x64.exe", "mission-control-node-windows-x64.zip", "mission-control-node.zip")
       if ($RepoSlug -and (Get-Command gh -ErrorAction SilentlyContinue)) {
         Write-Step "Checking latest GitHub release via gh CLI ($RepoSlug)"
-        try {
-          & gh release download -R $RepoSlug -p "mission-control-node.zip" -D $StageDir 2>$null
-          $GhZip = Join-Path $StageDir "mission-control-node.zip"
-          if ($LASTEXITCODE -eq 0 -and (Test-Path $GhZip)) {
-            $DownloadedZip = $GhZip
-          }
-        } catch {}
+        foreach ($AssetName in $AssetNames) {
+          try {
+            & gh release download -R $RepoSlug -p $AssetName -D $StageDir 2>$null
+            $Cand = Join-Path $StageDir $AssetName
+            if ($LASTEXITCODE -eq 0 -and (Test-Path $Cand)) {
+              $DownloadedFile = $Cand
+              break
+            }
+          } catch {}
+        }
       }
-      if (-not $DownloadedZip -and $RepoSlug) {
+      if (-not $DownloadedFile -and $RepoSlug) {
         try {
           $rel = Invoke-RestMethod "https://api.github.com/repos/$RepoSlug/releases/latest" -Headers @{ "User-Agent" = "mission-control-installer" }
-          $asset = $rel.assets | Where-Object { $_.name -eq "mission-control-node.zip" } | Select-Object -First 1
-          if ($null -ne $asset) {
-            Write-Step "Downloading $($asset.name) from GitHub release"
-            Invoke-WebRequest $asset.browser_download_url -OutFile $ArchivePath
-            $DownloadedZip = $ArchivePath
+          foreach ($AssetName in $AssetNames) {
+            $asset = $rel.assets | Where-Object { $_.name -eq $AssetName } | Select-Object -First 1
+            if ($null -ne $asset) {
+              Write-Step "Downloading $($asset.name) from GitHub release"
+              $DownloadedFile = Join-Path $StageDir $asset.name
+              Invoke-WebRequest $asset.browser_download_url -OutFile $DownloadedFile
+              break
+            }
           }
         } catch {}
       }
     }
 
-    if ($DownloadedZip) {
-      Expand-Archive -Path $DownloadedZip -DestinationPath $StageDir -Force
-      $InstalledPayload = Copy-StagePayload $StageDir
+    if ($DownloadedFile) {
+      if ($DownloadedFile -like "*.zip") {
+        Expand-Archive -Path $DownloadedFile -DestinationPath $StageDir -Force
+        $InstalledPayload = Copy-StageBinary $StageDir
+      } else {
+        Copy-Item -Force $DownloadedFile $ServerExe
+        $InstalledPayload = $true
+      }
     }
   } finally {
-    Remove-Item -Recurse -Force $StageDir, $ArchivePath -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force $StageDir -ErrorAction SilentlyContinue
   }
 }
 
-# 3. Source build fallback
+# 3. Source build fallback (requires Git, Cargo/Rust toolchain, and Node/pnpm to export embedded web assets)
 if (-not $InstalledPayload) {
   if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
     Write-Step "Checking Git"
     Invoke-Checked winget @("install", "--id", "Git.Git", "-e", "--silent", "--accept-package-agreements", "--accept-source-agreements")
     Update-SessionPath
   }
+  if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+    throw "Rust toolchain (cargo) is required for -FromSource builds. Install from https://rustup.rs/ or provide a prebuilt release binary."
+  }
   if (-not (Get-Command pnpm -ErrorAction SilentlyContinue)) {
-    Write-Step "Checking pnpm"
     Invoke-Checked corepack @("enable")
     Update-SessionPath
   }
@@ -221,19 +212,17 @@ if (-not $InstalledPayload) {
 
   Push-Location $SourceDir
   try {
-    Write-Step "Installing workspace dependencies and building Mission Control Node + Web"
+    Write-Step "Building embedded Mission Control Node binary from source"
     $env:EXPO_NO_TYPESCRIPT_SETUP = "1"
+    $env:MISSION_CONTROL_EMBED_WEB = "1"
     Invoke-Checked pnpm @("install")
-    Invoke-Checked pnpm @("run", "build:node")
     Invoke-Checked pnpm @("run", "build:web")
+    Invoke-Checked cargo @("build", "--release", "-p", "mission-control-node")
   } finally {
     Pop-Location
   }
 
-  Copy-Item -Force (Join-Path $SourceDir "apps\node\dist\bin.mjs") $ServerEntry
-  Remove-Item -Recurse -Force $WebDir -ErrorAction SilentlyContinue
-  New-Item -ItemType Directory -Force -Path $WebDir | Out-Null
-  Copy-Item -Recurse -Force (Join-Path $SourceDir "apps\app\dist\*") $WebDir
+  Copy-Item -Force (Join-Path $SourceDir "target\release\mission-control-node.exe") $ServerExe
 }
 
 if (-not $SkipCameraInstall) {
@@ -258,12 +247,7 @@ if (-not $SkipCameraInstall) {
   }
 }
 
-Write-Step "Installing mission-control-node CLI shim in $BinDir"
-$CliShim = Join-Path $BinDir "mission-control-node.cmd"
-Set-Content -Encoding ascii -Path $CliShim -Value @"
-@echo off
-"$Node" "$ServerEntry" %*
-"@
+Write-Step "Adding $BinDir to User PATH"
 Add-ToUserPath $BinDir
 Update-SessionPath
 
@@ -275,7 +259,7 @@ Write-Step "Writing hidden service launchers ($VbsLauncher)"
 Set-Content -Encoding ascii -Path $CmdLauncher -Value @"
 @echo off
 set "PATH=$CameraDir;%PATH%"
-"$Node" "$ServerEntry" serve --port $Port --host 0.0.0.0 --base-dir "$BaseDir" --web-dir "$WebDir" >> "$LogFile" 2>&1
+"$ServerExe" serve --port $Port --host 0.0.0.0 --base-dir "$BaseDir" >> "$LogFile" 2>&1
 "@
 
 $EscapedCmd = $CmdLauncher.Replace('"', '""')
@@ -285,9 +269,9 @@ shell.Run """$EscapedCmd""", 0, False
 "@
 
 Write-Step "Scanning for NINA, ASCOM Alpaca, and INDI"
-Invoke-Checked $Node @($ServerEntry, "setup", "--port", "$Port", "--base-dir", $BaseDir)
+Invoke-Checked $ServerExe @("setup", "--port", "$Port", "--base-dir", $BaseDir)
 
-$Token = (& $Node $ServerEntry token --base-dir $BaseDir).Trim()
+$Token = (& $ServerExe token --base-dir $BaseDir).Trim()
 $EncodedToken = [Uri]::EscapeDataString($Token)
 
 if ($NoAutoStart) {

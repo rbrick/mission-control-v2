@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 jobs:
-  package-and-release:
+  web-and-ts-checks:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -28,19 +28,92 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Typecheck and run tests
+      - name: Typecheck and run workspace tests
         run: |
           pnpm run typecheck
           pnpm run test
 
-      - name: Package portable node bundle
-        run: pnpm run package:node
+      - name: Export Expo web UI
+        env:
+          EXPO_NO_TYPESCRIPT_SETUP: "1"
+        run: pnpm run build:web
+
+      - name: Upload built web UI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: apps/app/dist
+
+  build-rust-node:
+    needs: web-and-ts-checks
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            slug: windows-x64
+            target: x86_64-pc-windows-msvc
+          - os: ubuntu-latest
+            slug: linux-x64
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            slug: linux-arm64
+            target: aarch64-unknown-linux-gnu
+          - os: macos-latest
+            slug: macos-arm64
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Download built web UI artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: apps/app/dist
+
+      - name: Run Rust tests
+        run: cargo test -p mission-control-node
+
+      - name: Package standalone binary (${{ matrix.slug }})
+        run: node scripts/package-node.mjs --skip-web --target ${{ matrix.target }} --name-suffix ${{ matrix.slug }}
+
+      - name: Upload packaged release assets (${{ matrix.slug }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.slug }}
+          path: |
+            dist-release/mission-control-node-${{ matrix.slug }}*
+
+  publish-release:
+    needs: build-rust-node
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all packaged assets
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
 
       - name: Publish release assets
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist-release/mission-control-node.zip
-            dist-release/mission-control-node.tar.gz
+            release-assets/*
             scripts/install-node.ps1
             scripts/install-node.sh

@@ -1,0 +1,772 @@
+pub mod h264;
+pub mod rtsp;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::io::AsyncReadExt;
+use tokio::process::{Child, Command};
+use tokio::sync::{broadcast, Mutex, Notify, RwLock};
+use tokio::task::JoinHandle;
+
+use crate::camera::h264::AccessUnit;
+use crate::camera::rtsp::{validate_and_sanitize_rtsp_url, PierCameraError, PierCameraErrorReason};
+use crate::types::{
+    CameraServerMode, ObservatoryCameraDevice, ObservatoryCameraServerAction,
+    ObservatoryCameraServerStatus, ObservatoryPierCameraState, ObservatorySettings,
+    PierCameraStateKind,
+};
+
+const ASTROCAM_VERSION: &str = "0.2.5";
+const SUBSCRIBER_BUFFER: usize = 256;
+const MAX_CACHED_UNITS: usize = 600;
+const IDLE_TTL: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Clone)]
+pub struct IndexedUnit {
+    pub index: u64,
+    pub unit: AccessUnit,
+}
+
+pub struct CameraStreamSubscription {
+    pub codec: Option<String>,
+    pub replay: Vec<IndexedUnit>,
+    pub rx: broadcast::Receiver<IndexedUnit>,
+    _guard: StreamSubscriberGuard,
+}
+
+struct StreamSubscriberGuard {
+    idle_notify: Arc<Notify>,
+    active_count: Arc<Mutex<usize>>,
+}
+
+impl Drop for StreamSubscriberGuard {
+    fn drop(&mut self) {
+        let count = Arc::clone(&self.active_count);
+        let notify = Arc::clone(&self.idle_notify);
+        tokio::spawn(async move {
+            let mut g = count.lock().await;
+            *g = g.saturating_sub(1);
+            if *g == 0 {
+                notify.notify_waiters();
+            }
+        });
+    }
+}
+
+struct SharedCameraFeed {
+    codec: Arc<RwLock<Option<String>>>,
+    codec_notify: Arc<Notify>,
+    group: Arc<RwLock<Vec<IndexedUnit>>>,
+    tx: broadcast::Sender<IndexedUnit>,
+    active_count: Arc<Mutex<usize>>,
+    idle_notify: Arc<Notify>,
+    dead: Arc<std::sync::atomic::AtomicBool>,
+    task: JoinHandle<()>,
+}
+
+struct ManagedCameraChild {
+    child: Child,
+    output: Arc<Mutex<String>>,
+}
+
+pub struct CameraManager {
+    base_dir: PathBuf,
+    managed: Arc<Mutex<Option<ManagedCameraChild>>>,
+    last_error: Arc<Mutex<Option<String>>>,
+    lock: Mutex<()>,
+    feeds: Mutex<HashMap<String, Arc<SharedCameraFeed>>>,
+}
+
+impl CameraManager {
+    pub fn new(base_dir: PathBuf) -> Self {
+        Self {
+            base_dir,
+            managed: Arc::new(Mutex::new(None)),
+            last_error: Arc::new(Mutex::new(None)),
+            lock: Mutex::new(()),
+            feeds: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn astrocam_dir(&self) -> PathBuf {
+        self.base_dir
+            .join("tools")
+            .join("astrocam-rtsp")
+            .join(ASTROCAM_VERSION)
+    }
+
+    fn astrocam_default_exe(&self) -> PathBuf {
+        self.astrocam_dir().join("astrocam-rtsp.exe")
+    }
+
+    pub async fn is_managed_running(&self) -> bool {
+        let mut guard = self.managed.lock().await;
+        let Some(ref mut mc) = *guard else {
+            return false;
+        };
+        matches!(mc.child.try_wait(), Ok(None))
+    }
+
+    async fn resolve_astrocam_sdk(&self, configured: &str) -> Option<String> {
+        if !configured.is_empty() {
+            return Some(configured.to_string());
+        }
+        if !cfg!(windows) {
+            return None;
+        }
+        let mut search_dirs = vec![self.astrocam_dir()];
+        if let Ok(path_val) = std::env::var("PATH").or_else(|_| std::env::var("Path")) {
+            for dir in path_val.split(';').take(64) {
+                let clean = dir.trim_matches('"');
+                if !clean.is_empty() {
+                    search_dirs.push(PathBuf::from(clean));
+                }
+            }
+        }
+        for dir in search_dirs {
+            let candidate = dir.join("ASICamera2.dll");
+            if tokio::fs::metadata(&candidate).await.is_ok_and(|m| m.is_file()) {
+                return Some(candidate.to_string_lossy().to_string());
+            }
+        }
+
+        let mut pending = std::collections::VecDeque::new();
+        for key in ["ProgramW6432", "ProgramFiles"] {
+            if let Ok(root) = std::env::var(key) {
+                if let Ok(mut rd) = tokio::fs::read_dir(root).await {
+                    while let Ok(Some(entry)) = rd.next_entry().await {
+                        let name = entry.file_name().to_string_lossy().to_string();
+                        let upper = name.to_uppercase();
+                        if upper.starts_with("N.I.N.A")
+                            || upper.starts_with("NINA")
+                            || upper.starts_with("ZWO")
+                            || upper.starts_with("ASISTUDIO")
+                        {
+                            pending.push_back((entry.path(), 0usize));
+                        }
+                    }
+                }
+            }
+        }
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            let programs = PathBuf::from(local).join("Programs");
+            if let Ok(mut rd) = tokio::fs::read_dir(programs).await {
+                while let Ok(Some(entry)) = rd.next_entry().await {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    let upper = name.to_uppercase();
+                    if upper.starts_with("N.I.N.A")
+                        || upper.starts_with("NINA")
+                        || upper.starts_with("ZWO")
+                        || upper.starts_with("ASISTUDIO")
+                    {
+                        pending.push_back((entry.path(), 0usize));
+                    }
+                }
+            }
+        }
+
+        let mut inspected = 0usize;
+        while let Some((dir, depth)) = pending.pop_front() {
+            if inspected >= 5000 {
+                break;
+            }
+            let Ok(mut rd) = tokio::fs::read_dir(&dir).await else {
+                continue;
+            };
+            while let Ok(Some(entry)) = rd.next_entry().await {
+                inspected += 1;
+                if inspected > 5000 {
+                    break;
+                }
+                let name = entry.file_name().to_string_lossy().to_string();
+                let lower = name.to_ascii_lowercase();
+                if matches!(lower.as_str(), "x86" | "win32" | "32bit") {
+                    continue;
+                }
+                if lower == "asicamera2.dll" {
+                    return Some(entry.path().to_string_lossy().to_string());
+                }
+                if depth < 5 {
+                    if let Ok(ft) = entry.file_type().await {
+                        if ft.is_dir() {
+                            pending.push_back((entry.path(), depth + 1));
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    async fn download_astrocam(&self) -> Result<PathBuf, String> {
+        let default_exe = self.astrocam_default_exe();
+        if tokio::fs::metadata(&default_exe).await.is_ok_and(|m| m.is_file()) {
+            return Ok(default_exe);
+        }
+        if !(cfg!(target_os = "windows") && cfg!(target_arch = "x86_64")) {
+            return Err("Automatic camera server installation currently supports Windows x64.".into());
+        }
+        let dir = self.astrocam_dir();
+        tokio::fs::create_dir_all(&dir).await.map_err(|e| e.to_string())?;
+        let url = format!(
+            "https://github.com/rbrick/astrocam-rtsp/releases/download/v{ASTROCAM_VERSION}/astrocam-rtsp-windows-x64.exe"
+        );
+        let resp = reqwest::get(&url)
+            .await
+            .map_err(|e| format!("Could not download the camera server: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "Camera server download failed (HTTP {}).",
+                resp.status().as_u16()
+            ));
+        }
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| format!("Could not download the camera server: {e}"))?;
+        if bytes.len() > 32 * 1024 * 1024 {
+            return Err("Camera server download exceeded 32 MB.".into());
+        }
+        let temp_path = dir.join(format!("astrocam-rtsp.{}.tmp", std::process::id()));
+        tokio::fs::write(&temp_path, &bytes)
+            .await
+            .map_err(|e| e.to_string())?;
+        let out = run_hidden_output(&temp_path, &["--version"], Duration::from_secs(10)).await;
+        match out {
+            Ok(stdout) if stdout.contains(&format!("astrocam-rtsp {ASTROCAM_VERSION}")) => {
+                tokio::fs::rename(&temp_path, &default_exe)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(default_exe)
+            }
+            _ => {
+                let _ = tokio::fs::remove_file(&temp_path).await;
+                Err("The downloaded camera server did not pass its version check.".into())
+            }
+        }
+    }
+
+    pub async fn camera_server(
+        &self,
+        action: ObservatoryCameraServerAction,
+        settings: &ObservatorySettings,
+    ) -> ObservatoryCameraServerStatus {
+        let _lock = self.lock.lock().await;
+        let running = self.is_managed_running().await;
+        let installed = tokio::fs::metadata(self.astrocam_default_exe())
+            .await
+            .is_ok_and(|m| m.is_file());
+
+        let result = match action {
+            ObservatoryCameraServerAction::Devices => match self.download_astrocam().await {
+                Ok(cmd) => {
+                    let sdk = self.resolve_astrocam_sdk(&settings.camera_server.sdk_path).await;
+                    let mut args = vec!["--list-cameras".to_string()];
+                    if let Some(s) = sdk {
+                        args.push("--sdk".to_string());
+                        args.push(s);
+                    }
+                    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                    match run_hidden_output(&cmd, &arg_refs, Duration::from_secs(15)).await {
+                        Ok(stdout) => {
+                            let devices: Vec<ObservatoryCameraDevice> =
+                                serde_json::from_str(&stdout).unwrap_or_default();
+                            ObservatoryCameraServerStatus {
+                                running,
+                                detail: None,
+                                installed: Some(true),
+                                devices: Some(devices),
+                            }
+                        }
+                        Err(detail) => ObservatoryCameraServerStatus {
+                            running,
+                            detail: Some(format!("Could not list camera devices: {detail}")),
+                            installed: Some(true),
+                            devices: None,
+                        },
+                    }
+                }
+                Err(detail) => ObservatoryCameraServerStatus {
+                    running,
+                    detail: Some(detail),
+                    installed: Some(installed),
+                    devices: None,
+                },
+            },
+            ObservatoryCameraServerAction::Download => match self.download_astrocam().await {
+                Ok(_) => ObservatoryCameraServerStatus {
+                    running,
+                    detail: None,
+                    installed: Some(true),
+                    devices: None,
+                },
+                Err(detail) => ObservatoryCameraServerStatus {
+                    running,
+                    detail: Some(detail),
+                    installed: Some(installed),
+                    devices: None,
+                },
+            },
+            ObservatoryCameraServerAction::Status => {
+                let managed_out = {
+                    let g = self.managed.lock().await;
+                    match &*g {
+                        Some(m) => Some(m.output.lock().await.trim().to_string()),
+                        None => None,
+                    }
+                };
+                let last_err = self.last_error.lock().await.clone();
+                let detail = if !running {
+                    managed_out.filter(|s| !s.is_empty()).or(last_err)
+                } else {
+                    None
+                };
+                ObservatoryCameraServerStatus {
+                    running,
+                    detail,
+                    installed: Some(installed),
+                    devices: None,
+                }
+            }
+            ObservatoryCameraServerAction::Stop => {
+                self.kill_managed().await;
+                ObservatoryCameraServerStatus {
+                    running: false,
+                    detail: None,
+                    installed: None,
+                    devices: None,
+                }
+            }
+            ObservatoryCameraServerAction::Start => {
+                if running {
+                    ObservatoryCameraServerStatus {
+                        running: true,
+                        detail: None,
+                        installed: None,
+                        devices: None,
+                    }
+                } else {
+                    self.kill_managed().await;
+                    self.start_managed_locked(installed, settings).await
+                }
+            }
+        };
+
+        if action != ObservatoryCameraServerAction::Status {
+            *self.last_error.lock().await = result.detail.clone();
+        }
+        result
+    }
+
+    async fn kill_managed(&self) {
+        if let Some(mut mc) = self.managed.lock().await.take() {
+            let _ = mc.child.kill().await;
+        }
+    }
+
+    async fn start_managed_locked(
+        &self,
+        installed: bool,
+        settings: &ObservatorySettings,
+    ) -> ObservatoryCameraServerStatus {
+        if settings.camera_server.camera == CameraServerMode::Usb
+            && settings.camera_server.device_id.is_empty()
+        {
+            return ObservatoryCameraServerStatus {
+                running: false,
+                detail: Some("Select a USB video device first.".into()),
+                installed: None,
+                devices: None,
+            };
+        }
+
+        let executable = if settings.camera_server.executable_path == "astrocam-rtsp" {
+            if settings.camera_server.camera == CameraServerMode::Usb
+                || settings.camera_server.device_id.starts_with("zwo:")
+            {
+                match self.download_astrocam().await {
+                    Ok(p) => p.to_string_lossy().to_string(),
+                    Err(detail) => {
+                        return ObservatoryCameraServerStatus {
+                            running: false,
+                            detail: Some(detail),
+                            installed: None,
+                            devices: None,
+                        }
+                    }
+                }
+            } else if installed {
+                self.astrocam_default_exe().to_string_lossy().to_string()
+            } else {
+                "astrocam-rtsp".to_string()
+            }
+        } else {
+            settings.camera_server.executable_path.clone()
+        };
+
+        if executable.is_empty() {
+            return ObservatoryCameraServerStatus {
+                running: false,
+                detail: Some("Set the path to astrocam-rtsp first.".into()),
+                installed: None,
+                devices: None,
+            };
+        }
+
+        let address = if settings.pier_camera_rtsp_url.is_empty() {
+            "rtsp://127.0.0.1:8554/piercam"
+        } else {
+            settings.pier_camera_rtsp_url.as_str()
+        };
+        let Ok(url) = reqwest::Url::parse(address) else {
+            return ObservatoryCameraServerStatus {
+                running: false,
+                detail: Some("The pier camera address is invalid.".into()),
+                installed: None,
+                devices: None,
+            };
+        };
+        if url.scheme() != "rtsp"
+            || url.host_str() != Some("127.0.0.1")
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return ObservatoryCameraServerStatus {
+                running: false,
+                detail: Some(
+                    "The local camera server needs an rtsp://127.0.0.1 address without credentials or query parameters.".into(),
+                ),
+                installed: None,
+                devices: None,
+            };
+        }
+
+        let mut args = vec![
+            "--bind".to_string(),
+            format!("127.0.0.1:{}", url.port().unwrap_or(554)),
+            "--path".to_string(),
+            url.path().trim_start_matches('/').to_string(),
+            "--camera".to_string(),
+            settings.camera_server.camera.as_str().to_string(),
+        ];
+        if !settings.camera_server.auto_white_balance {
+            args.push("--auto-white-balance".to_string());
+            args.push("false".to_string());
+        }
+        if settings.camera_server.camera == CameraServerMode::Zwo {
+            if let Some(sdk) = self.resolve_astrocam_sdk(&settings.camera_server.sdk_path).await {
+                args.push("--sdk".to_string());
+                args.push(sdk);
+            }
+        }
+        if settings.camera_server.camera != CameraServerMode::TestPattern
+            && !settings.camera_server.device_id.is_empty()
+        {
+            args.push("--device".to_string());
+            args.push(settings.camera_server.device_id.clone());
+        }
+
+        let mut cmd = Command::new(&executable);
+        cmd.args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000);
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                return ObservatoryCameraServerStatus {
+                    running: false,
+                    detail: Some(format!("Could not start astrocam-rtsp: {e}")),
+                    installed: None,
+                    devices: None,
+                }
+            }
+        };
+
+        let output = Arc::new(Mutex::new(String::new()));
+        if let Some(mut stdout) = child.stdout.take() {
+            let out_clone = Arc::clone(&output);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 1024];
+                while let Ok(n) = stdout.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let mut g = out_clone.lock().await;
+                    g.push_str(&String::from_utf8_lossy(&buf[..n]));
+                    if g.len() > 4096 {
+                        let start = g.len() - 4096;
+                        *g = g[start..].to_string();
+                    }
+                }
+            });
+        }
+        if let Some(mut stderr) = child.stderr.take() {
+            let out_clone = Arc::clone(&output);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 1024];
+                while let Ok(n) = stderr.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let mut g = out_clone.lock().await;
+                    g.push_str(&String::from_utf8_lossy(&buf[..n]));
+                    if g.len() > 4096 {
+                        let start = g.len() - 4096;
+                        *g = g[start..].to_string();
+                    }
+                }
+            });
+        }
+
+        *self.managed.lock().await = Some(ManagedCameraChild { child, output: Arc::clone(&output) });
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        while tokio::time::Instant::now() < deadline {
+            if !self.is_managed_running().await {
+                break;
+            }
+            if rtsp::probe(address).await.is_ok() {
+                return ObservatoryCameraServerStatus {
+                    running: true,
+                    detail: None,
+                    installed: None,
+                    devices: None,
+                };
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+
+        self.kill_managed().await;
+        let captured = output.lock().await.trim().to_string();
+        ObservatoryCameraServerStatus {
+            running: false,
+            detail: Some(if captured.is_empty() {
+                "The local RTSP server did not become ready.".to_string()
+            } else {
+                captured
+            }),
+            installed: None,
+            devices: None,
+        }
+    }
+
+    pub async fn effective_camera_url(&self, settings: &ObservatorySettings) -> String {
+        if !settings.pier_camera_rtsp_url.is_empty() {
+            settings.pier_camera_rtsp_url.clone()
+        } else if self.is_managed_running().await {
+            "rtsp://127.0.0.1:8554/piercam".to_string()
+        } else {
+            String::new()
+        }
+    }
+
+    pub fn has_managed_camera_config(settings: &ObservatorySettings) -> bool {
+        settings.pier_camera_rtsp_url.is_empty()
+            && (!settings.camera_server.device_id.is_empty()
+                || settings.camera_server.camera == CameraServerMode::TestPattern)
+    }
+
+    pub async fn pier_camera_status(&self, settings: &ObservatorySettings) -> ObservatoryPierCameraState {
+        let url = self.effective_camera_url(settings).await;
+        if url.is_empty() {
+            if !Self::has_managed_camera_config(settings) {
+                return ObservatoryPierCameraState {
+                    state: PierCameraStateKind::NotConfigured,
+                    codec: None,
+                    detail: None,
+                };
+            }
+            return ObservatoryPierCameraState {
+                state: PierCameraStateKind::Offline,
+                codec: None,
+                detail: Some(
+                    self.last_error
+                        .lock()
+                        .await
+                        .clone()
+                        .unwrap_or_else(|| "The pier camera server is not running.".to_string()),
+                ),
+            };
+        }
+        match rtsp::probe(&url).await {
+            Ok(codec) => ObservatoryPierCameraState {
+                state: PierCameraStateKind::Online,
+                codec,
+                detail: None,
+            },
+            Err(err) => ObservatoryPierCameraState {
+                state: PierCameraStateKind::Offline,
+                codec: None,
+                detail: Some(err.detail),
+            },
+        }
+    }
+
+    pub async fn watch_camera(
+        &self,
+        settings: &ObservatorySettings,
+    ) -> Result<CameraStreamSubscription, PierCameraError> {
+        if !self.is_managed_running().await && Self::has_managed_camera_config(settings) {
+            let _ = self.camera_server(ObservatoryCameraServerAction::Start, settings).await;
+        }
+        let url = self.effective_camera_url(settings).await;
+        if url.is_empty() {
+            return Err(PierCameraError::new(
+                PierCameraErrorReason::Unsupported,
+                "This node has no pier camera configured.",
+            ));
+        }
+        let _ = validate_and_sanitize_rtsp_url(&url)?;
+
+        let feed = {
+            let mut feeds_guard = self.feeds.lock().await;
+            let stale = feeds_guard
+                .get(&url)
+                .is_some_and(|f| f.dead.load(std::sync::atomic::Ordering::Relaxed));
+            if stale {
+                feeds_guard.remove(&url);
+            }
+            if let Some(existing) = feeds_guard.get(&url) {
+                Arc::clone(existing)
+            } else {
+                let mut session = rtsp::play(&url).await?;
+                let codec = Arc::new(RwLock::new(session.initial_codec));
+                let codec_notify = Arc::new(Notify::new());
+                let group = Arc::new(RwLock::new(Vec::<IndexedUnit>::new()));
+                let (tx, _) = broadcast::channel(SUBSCRIBER_BUFFER);
+                let active_count = Arc::new(Mutex::new(0usize));
+                let idle_notify = Arc::new(Notify::new());
+                let dead = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+                let f_codec = Arc::clone(&codec);
+                let f_codec_notify = Arc::clone(&codec_notify);
+                let f_group = Arc::clone(&group);
+                let f_tx = tx.clone();
+                let f_active = Arc::clone(&active_count);
+                let f_idle = Arc::clone(&idle_notify);
+                let f_dead = Arc::clone(&dead);
+
+                let task = tokio::spawn(async move {
+                    let mut idx = 0u64;
+                    let mut idle_since: Option<tokio::time::Instant> = None;
+                    loop {
+                        let count = *f_active.lock().await;
+                        if count == 0 {
+                            let since = *idle_since.get_or_insert_with(tokio::time::Instant::now);
+                            if since.elapsed() >= IDLE_TTL {
+                                break;
+                            }
+                        } else {
+                            idle_since = None;
+                        }
+
+                        let recv_fut = session.rx.recv();
+                        tokio::select! {
+                            _ = f_idle.notified() => {}
+                            _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                            msg = recv_fut => {
+                                match msg {
+                                    Some(Ok((units, next_codec))) => {
+                                        if let Some(c) = next_codec {
+                                            *f_codec.write().await = Some(c);
+                                            f_codec_notify.notify_waiters();
+                                        }
+                                        let mut g = f_group.write().await;
+                                        for unit in units {
+                                            idx += 1;
+                                            let indexed = IndexedUnit { index: idx, unit };
+                                            if indexed.unit.keyframe {
+                                                *g = vec![indexed.clone()];
+                                            } else if !g.is_empty() && g.len() < MAX_CACHED_UNITS {
+                                                g.push(indexed.clone());
+                                            } else {
+                                                g.clear();
+                                            }
+                                            let _ = f_tx.send(indexed);
+                                        }
+                                    }
+                                    _ => break,
+                                }
+                            }
+                        }
+                    }
+                    f_dead.store(true, std::sync::atomic::Ordering::Relaxed);
+                });
+
+                let created = Arc::new(SharedCameraFeed {
+                    codec,
+                    codec_notify,
+                    group,
+                    tx,
+                    active_count,
+                    idle_notify,
+                    dead,
+                    task,
+                });
+                feeds_guard.insert(url.clone(), Arc::clone(&created));
+                created
+            }
+        };
+
+        {
+            let mut active = feed.active_count.lock().await;
+            *active += 1;
+        }
+        let guard = StreamSubscriberGuard {
+            idle_notify: Arc::clone(&feed.idle_notify),
+            active_count: Arc::clone(&feed.active_count),
+        };
+        let rx = feed.tx.subscribe();
+        let current_codec = feed.codec.read().await.clone();
+        let codec = if current_codec.is_some() {
+            current_codec
+        } else {
+            let _ = tokio::time::timeout(Duration::from_secs(15), feed.codec_notify.notified()).await;
+            feed.codec.read().await.clone()
+        };
+        let replay = feed.group.read().await.clone();
+
+        Ok(CameraStreamSubscription {
+            codec,
+            replay,
+            rx,
+            _guard: guard,
+        })
+    }
+
+    pub async fn dispose(&self) {
+        self.kill_managed().await;
+        let mut feeds = self.feeds.lock().await;
+        for (_, feed) in feeds.drain() {
+            feed.task.abort();
+        }
+    }
+}
+
+async fn run_hidden_output(exe: &Path, args: &[&str], timeout: Duration) -> Result<String, String> {
+    let mut cmd = Command::new(exe);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
+    let output = tokio::time::timeout(timeout, cmd.output())
+        .await
+        .map_err(|_| "command timed out".to_string())?
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).to_string());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}

@@ -7,13 +7,10 @@ strictPeerDependencies: false
 
 catalog:
   effect: 4.2.0
-  "@effect/platform-node": 4.2.0
   "@effect/vitest": 4.2.0
   vite-plus: 1.8.0
   typescript: ^5.9.3
   "@types/node": 24.12.4
-  ws: 8.22.0
-  "@types/ws": 8.18.2
   react: 19.3.0
   react-dom: 19.3.0
   "@types/react": ~19.3.0
