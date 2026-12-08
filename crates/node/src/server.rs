@@ -31,7 +31,7 @@ use crate::types::{
 };
 
 const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
-const NODE_VERSION: &str = "0.1.0";
+const NODE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub struct ServerOptions {
     pub rig: Arc<RigService>,

@@ -525,7 +525,7 @@ pub async fn handle_mcp_request(
                 "result": {
                     "protocolVersion": "2025-03-26",
                     "capabilities": { "tools": {} },
-                    "serverInfo": { "name": "mission-control-node", "version": "0.1.0" }
+                    "serverInfo": { "name": "mission-control-node", "version": env!("CARGO_PKG_VERSION") }
                 }
             })),
         ),

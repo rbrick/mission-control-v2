@@ -2,19 +2,72 @@ name: Release Mission Control Node
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Numeric release version X.Y.Z (leave blank for automatic)"
+        required: false
+        type: string
+      prerelease:
+        description: "Mark release as prerelease instead of latest"
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: release-node-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/main' }}
 
 permissions:
   contents: write
 
 jobs:
-  web-and-ts-checks:
+  prepare-and-web:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Determine release metadata
+        id: meta
+        shell: bash
+        run: |
+          INPUT_VER="${{ inputs.version }}"
+          if [ -n "$INPUT_VER" ]; then
+            CLEAN_VER="${INPUT_VER#v}"
+            CLEAN_VER="${CLEAN_VER%%-*}"
+            TAG="v${CLEAN_VER}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            RAW_TAG="${GITHUB_REF#refs/tags/}"
+            CLEAN_VER="${RAW_TAG#v}"
+            CLEAN_VER="${CLEAN_VER%%-*}"
+            TAG="${RAW_TAG}"
+          else
+            CLEAN_VER="0.1.${GITHUB_RUN_NUMBER}"
+            TAG="v${CLEAN_VER}"
+          fi
+          if ! [[ "$CLEAN_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Release version must be X.Y.Z numeric, got: $CLEAN_VER" >&2
+            exit 1
+          fi
+          PRERELEASE="false"
+          if [ "${{ inputs.prerelease }}" = "true" ]; then
+            PRERELEASE="true"
+          fi
+          echo "version=${CLEAN_VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -44,8 +97,8 @@ jobs:
           name: web-dist
           path: apps/app/dist
 
-  build-rust-node:
-    needs: web-and-ts-checks
+  build-node:
+    needs: prepare-and-web
     strategy:
       fail-fast: false
       matrix:
@@ -53,15 +106,19 @@ jobs:
           - os: windows-latest
             slug: windows-x64
             target: x86_64-pc-windows-msvc
+            cross_arm64: false
           - os: ubuntu-latest
             slug: linux-x64
             target: x86_64-unknown-linux-gnu
-          - os: ubuntu-24.04-arm
+            cross_arm64: false
+          - os: ubuntu-latest
             slug: linux-arm64
             target: aarch64-unknown-linux-gnu
+            cross_arm64: true
           - os: macos-latest
             slug: macos-arm64
             target: aarch64-apple-darwin
+            cross_arm64: false
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
@@ -77,17 +134,72 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-${{ matrix.slug }}
+
       - name: Download built web UI artifact
         uses: actions/download-artifact@v4
         with:
           name: web-dist
           path: apps/app/dist
 
+      - name: Sync crate version
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.prepare-and-web.outputs.version }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const p = "crates/node/Cargo.toml";
+            const src = fs.readFileSync(p, "utf8");
+            const out = src.replace(/^version\s*=\s*"[^"]+"/m, `version = "${process.env.RELEASE_VERSION}"`);
+            fs.writeFileSync(p, out, "utf8");
+          '
+
+      - name: Install Linux ARM64 cross-linker
+        if: matrix.cross_arm64
+        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
+
       - name: Run Rust tests
+        if: "!matrix.cross_arm64"
         run: cargo test -p mission-control-node
 
       - name: Package standalone binary (${{ matrix.slug }})
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: ${{ matrix.cross_arm64 && 'aarch64-linux-gnu-gcc' || '' }}
+          CC_aarch64_unknown_linux_gnu: ${{ matrix.cross_arm64 && 'aarch64-linux-gnu-gcc' || '' }}
         run: node scripts/package-node.mjs --skip-web --target ${{ matrix.target }} --name-suffix ${{ matrix.slug }}
+
+      - name: Build Windows MSI and Setup installers
+        if: matrix.slug == 'windows-x64'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          dotnet tool install --global wix --version 5.0.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
+          wix extension add -g WixToolset.Util.wixext/5.0.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          wix build installer/windows/mission-control-node.wxs `
+            -ext WixToolset.Util.wixext `
+            -arch x64 `
+            -d Version="${{ needs.prepare-and-web.outputs.version }}" `
+            -d BinPath="$PWD\dist-release\mission-control-node-windows-x64.exe" `
+            -d InstallerDir="$PWD\installer\windows" `
+            -o "$PWD\dist-release\mission-control-node-windows-x64.msi"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { $iscc = (Get-Command iscc).Source }
+          & $iscc `
+            "/DMyAppVersion=${{ needs.prepare-and-web.outputs.version }}" `
+            "/DBinPath=$PWD\dist-release\mission-control-node-windows-x64.exe" `
+            "/DInstallerDir=$PWD\installer\windows" `
+            "/O$PWD\dist-release" `
+            "$PWD\installer\windows\mission-control-node.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload packaged release assets (${{ matrix.slug }})
         uses: actions/upload-artifact@v4
@@ -97,7 +209,7 @@ jobs:
             dist-release/mission-control-node-${{ matrix.slug }}*
 
   publish-release:
-    needs: build-rust-node
+    needs: [prepare-and-web, build-node]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -110,10 +222,45 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Publish release assets
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            release-assets/*
-            scripts/install-node.ps1
-            scripts/install-node.sh
+      - name: Include installer scripts and checksums
+        run: |
+          cp scripts/install-node.ps1 scripts/install-node.sh release-assets/
+          chmod +x release-assets/install-node.sh
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          ls -lh release-assets/
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare-and-web.outputs.tag }}
+          PRERELEASE: ${{ needs.prepare-and-web.outputs.prerelease }}
+        run: |
+          SHORT_SHA="${GITHUB_SHA::10}"
+          cat <<EOF > release-notes.md
+          Automated single-binary release of **Mission Control Node** (commit \`$SHORT_SHA\`).
+
+          ### Windows Installers
+          - **\`mission-control-node-windows-x64.msi\`** — Per-user MSI installer (adds CLI to \`PATH\`, registers hidden auto-start background service on port \`3790\`, and adds Start Menu shortcuts).
+          - **\`mission-control-node-windows-x64-setup.exe\`** — Interactive Windows Setup wizard (also supports silent install via \`/VERYSILENT\`) that runs initial rig auto-detection and opens the one-click web UI.
+          - **\`mission-control-node-windows-x64.exe\`** / **\`.zip\`** — Standalone single executable with embedded web UI (zero Node.js required).
+
+          ### Linux & macOS
+          - **\`mission-control-node-linux-x64.tar.gz\`** / **\`mission-control-node-linux-arm64.tar.gz\`** / **\`mission-control-node-macos-arm64.tar.gz\`** — Standalone native binaries with zero runtime dependencies.
+          - Verify downloads against **\`SHA256SUMS.txt\`**.
+          EOF
+
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release delete "$TAG" -R "$GITHUB_REPOSITORY" --yes
+          fi
+
+          FLAG="--latest"
+          if [ "$PRERELEASE" = "true" ]; then
+            FLAG="--prerelease"
+          fi
+
+          gh release create "$TAG" release-assets/* \
+            -R "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Mission Control Node $TAG" \
+            "$FLAG" \
+            --notes-file release-notes.md

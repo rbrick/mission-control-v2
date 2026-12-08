@@ -10,14 +10,13 @@ Standalone Rust observatory control node (single self-contained executable with 
 
 ## Easy Node Setup & Install
 
-### Option 1: Portable Standalone Binary (zero Node.js / zero runtime dependencies)
+### Option 1: GitHub Releases & Windows Installers (Recommended — Zero Build Tools)
 
-Download or build the release package (`pnpm run package:node` outputs `dist-release/mission-control-node/`), extract it on your observatory PC, and run:
+GitHub Actions automatically builds and publishes every push to `main` and `v*` tag to [GitHub Releases](https://github.com/rbrick/mission-control-v2/releases/latest):
 
-- **Windows:** double-click `start-node.cmd` (runs `mission-control-node.exe serve --open`, auto-detects NINA/Alpaca/INDI, and opens your browser with a one-click `#token=` connect link).
-- **Linux / Raspberry Pi / macOS:** run `./start-node.sh`.
-
-You can also run the single `mission-control-node` binary directly from any directory — the entire web UI is compiled inside it.
+- **Windows Installer Wizard:** run **`mission-control-node-windows-x64-setup.exe`** (interactive setup with auto-detection, background auto-start, `PATH` integration, Start Menu shortcuts, and one-click web launch).
+- **Windows MSI:** run **`mission-control-node-windows-x64.msi`** (per-user silent/enterprise-friendly MSI installing `mission-control-node.exe` to `%LOCALAPPDATA%\Programs\Mission Control Node`, adding `PATH`, and registering sign-in background startup).
+- **Standalone Binaries / Archives:** grab `mission-control-node-windows-x64.zip`, `mission-control-node-linux-x64.tar.gz`, `mission-control-node-linux-arm64.tar.gz`, or `mission-control-node-macos-arm64.tar.gz` — extract and run `start-node.cmd` / `./start-node.sh`, or run the single executable directly with zero Node.js runtime.
 
 ### Option 2: Background Service Installer
 

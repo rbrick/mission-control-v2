@@ -1,0 +1,111 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Package Name="Mission Control Node"
+           Manufacturer="Mission Control"
+           Version="$(var.Version)"
+           UpgradeCode="8E9D5C4B-2F1A-4D8E-9C3B-7A6F5E4D3C2B"
+           Scope="perUser">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Mission Control Node is already installed."
+                  AllowSameVersionUpgrades="yes" />
+    <MediaTemplate EmbedCab="yes" />
+
+    <util:CloseApplication Id="CloseMissionControlNode"
+                           Target="mission-control-node.exe"
+                           CloseMessage="no"
+                           TerminateProcess="1"
+                           RebootPrompt="no" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="LocalProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="Mission Control Node" />
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="AppProgramMenuFolder" Name="Mission Control Node" />
+    </StandardDirectory>
+
+    <ComponentGroup Id="NodeComponents">
+      <Component Id="MainExe" Directory="INSTALLFOLDER" Guid="*">
+        <RegistryValue Root="HKCU"
+                       Key="Software\MissionControlNode"
+                       Name="Installed"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+        <File Id="MissionControlNodeExe"
+              Name="mission-control-node.exe"
+              Source="$(var.BinPath)" />
+        <Environment Id="AddToUserPath"
+                     Name="PATH"
+                     Value="[INSTALLFOLDER]"
+                     Permanent="no"
+                     Part="last"
+                     Action="set"
+                     System="no" />
+      </Component>
+
+      <Component Id="ServiceLaunchers" Directory="INSTALLFOLDER" Guid="*">
+        <RegistryValue Root="HKCU"
+                       Key="Software\Microsoft\Windows\CurrentVersion\Run"
+                       Name="MissionControlNode"
+                       Type="string"
+                       Value='wscript.exe //B //Nologo "[INSTALLFOLDER]start-hidden.vbs"'
+                       KeyPath="yes" />
+        <File Id="RunServiceCmd"
+              Name="run-service.cmd"
+              Source="$(var.InstallerDir)\run-service.cmd" />
+        <File Id="StartHiddenVbs"
+              Name="start-hidden.vbs"
+              Source="$(var.InstallerDir)\start-hidden.vbs" />
+        <File Id="OpenMissionControlVbs"
+              Name="open-mission-control.vbs"
+              Source="$(var.InstallerDir)\open-mission-control.vbs" />
+        <RemoveFolder Id="RemoveInstallFolder"
+                      Directory="INSTALLFOLDER"
+                      On="uninstall" />
+        <RemoveFolder Id="RemoveLocalProgramsFolder"
+                      Directory="LocalProgramsFolder"
+                      On="uninstall" />
+      </Component>
+
+      <Component Id="StartMenuShortcuts" Directory="AppProgramMenuFolder" Guid="*">
+        <RegistryValue Root="HKCU"
+                       Key="Software\MissionControlNode"
+                       Name="StartMenu"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+        <Shortcut Id="OpenMissionControlShortcut"
+                  Name="Open Mission Control"
+                  Description="Open Mission Control web app with one-click login"
+                  Target="[SystemFolder]wscript.exe"
+                  Arguments='//B //Nologo "[INSTALLFOLDER]open-mission-control.vbs"'
+                  WorkingDirectory="INSTALLFOLDER" />
+        <Shortcut Id="StartNodeShortcut"
+                  Name="Start Mission Control Node"
+                  Description="Start background Mission Control Node service"
+                  Target="[SystemFolder]wscript.exe"
+                  Arguments='//B //Nologo "[INSTALLFOLDER]start-hidden.vbs"'
+                  WorkingDirectory="INSTALLFOLDER" />
+        <RemoveFolder Id="RemoveAppProgramMenuFolder"
+                      Directory="AppProgramMenuFolder"
+                      On="uninstall" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="ProductFeature" Title="Mission Control Node" Level="1">
+      <ComponentGroupRef Id="NodeComponents" />
+    </Feature>
+
+    <CustomAction Id="LaunchService"
+                  Directory="INSTALLFOLDER"
+                  ExeCommand='"[SystemFolder]wscript.exe" //B //Nologo "[INSTALLFOLDER]start-hidden.vbs"'
+                  Execute="immediate"
+                  Return="asyncNoWait" />
+
+    <InstallExecuteSequence>
+      <Custom Action="LaunchService" After="InstallFinalize" Condition='NOT REMOVE~="ALL"' />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>
