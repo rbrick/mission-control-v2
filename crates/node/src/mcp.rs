@@ -120,7 +120,7 @@ pub fn node_mcp_tools() -> Value {
         },
         {
             "name": "mc_observatory_sequence_load",
-            "description": "Build or select a sequence (`saved` or `sequence`) and load it without starting.",
+            "description": "Build or select a sequence (`saved` or `sequence`) and load it without starting. On NINA with Sequencer Powerups installed, built sequences always get a When Becomes Unsafe trigger (`onUnsafe` steps, default stop guiding + home) ending in Once Safe, which undoes those steps, re-centers and resumes imaging after a roof closure.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

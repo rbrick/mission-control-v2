@@ -65,10 +65,12 @@ function Toggle({
 
 function StepListEditor({
   title,
+  hint,
   steps,
   onChange,
 }: {
   readonly title: string;
+  readonly hint?: string;
   readonly steps: ReadonlyArray<ObservatorySessionStep>;
   readonly onChange: (next: ReadonlyArray<ObservatorySessionStep>) => void;
 }) {
@@ -82,6 +84,7 @@ function StepListEditor({
           <Text>{adding ? "Done" : "Add step"}</Text>
         </Button>
       </View>
+      {hint ? <Text className="text-xs text-muted-foreground">{hint}</Text> : null}
       {adding ? (
         <View className="flex-row flex-wrap gap-1">
           {OBSERVATORY_SESSION_STEPS.map((step) => (
@@ -352,7 +355,12 @@ export function SequenceEditor({
 
         <View className="flex-row flex-wrap gap-2">
           <StepListEditor title="Startup" steps={draft.startup} onChange={(v) => set("startup", v)} />
-          <StepListEditor title="If unsafe" steps={draft.onUnsafe} onChange={(v) => set("onUnsafe", v)} />
+          <StepListEditor
+            title="If unsafe"
+            hint="Needs Sequencer Powerups in NINA. When the roof closes these run, then once it's safe the rig undoes them, re-centers and keeps imaging."
+            steps={draft.onUnsafe}
+            onChange={(v) => set("onUnsafe", v)}
+          />
           <StepListEditor title="Teardown" steps={draft.teardown} onChange={(v) => set("teardown", v)} />
         </View>
 
