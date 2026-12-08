@@ -3,7 +3,7 @@ name = "mission-control-node"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "Standalone Rust observatory control node (NINA, ASCOM Alpaca, INDI, pier camera, MCP, and embedded web UI)"
+description = "Mission Control rig node: bridges a rig PC's observatory software (NINA, ASCOM Alpaca, INDI) to a Mission Control server"
 
 [dependencies]
 async-trait = "0.1"
@@ -27,6 +27,17 @@ uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(windows)'.dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls", "charset"] }
+tray-icon = "0.28"
+winreg = "0.55"
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_System_Console",
+  "Win32_System_DataExchange",
+  "Win32_System_Memory",
+  "Win32_System_Threading",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
 
 [target.'cfg(not(windows))'.dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "charset"] }

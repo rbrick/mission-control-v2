@@ -175,7 +175,7 @@ jobs:
           node scripts/package-node.mjs --package node --target ${{ matrix.target }} --name-suffix ${{ matrix.slug }}
           node scripts/package-node.mjs --package server --skip-web --target ${{ matrix.target }} --name-suffix ${{ matrix.slug }}
 
-      - name: Build Windows MSI and Setup installers
+      - name: Build Windows MSI
         if: matrix.slug == 'windows-x64'
         shell: pwsh
         run: |
@@ -192,16 +192,6 @@ jobs:
             -d BinPath="$PWD\dist-release\mission-control-node-windows-x64.exe" `
             -d InstallerDir="$PWD\installer\windows" `
             -o "$PWD\dist-release\mission-control-node-windows-x64.msi"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) { $iscc = (Get-Command iscc).Source }
-          & $iscc `
-            "/DMyAppVersion=${{ needs.prepare-and-web.outputs.version }}" `
-            "/DBinPath=$PWD\dist-release\mission-control-node-windows-x64.exe" `
-            "/DInstallerDir=$PWD\installer\windows" `
-            "/O$PWD\dist-release" `
-            "$PWD\installer\windows\mission-control-node.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload packaged release assets (${{ matrix.slug }})
@@ -316,8 +306,8 @@ jobs:
           - **\`mission-control-server-{windows-x64.zip,linux-x64.tar.gz,linux-arm64.tar.gz,macos-arm64.tar.gz}\`** — single binary with the embedded web UI; extract and run \`start-server.cmd\` / \`./start-server.sh\` (or the bare \`mission-control-server-*\` executables).
 
           ### Rig node
-          - **\`mission-control-node-windows-x64-setup.exe\`** — Windows Setup wizard (silent install via \`/VERYSILENT\`): rig auto-detection, hidden auto-start on port \`3790\`, and a Start Menu shortcut that shows the pairing link.
-          - **\`mission-control-node-windows-x64.msi\`** — per-user MSI with the same service and shortcuts.
+          - **\`mission-control-node-windows-x64.exe\`** — download and double-click. It installs itself for your user, finds your rigs, starts at sign-in with a tray icon, and opens the pairing page. Remove it from Windows Settings → Apps.
+          - **\`mission-control-node-windows-x64.msi\`** — the same install for scripted or managed deployment.
           - **\`mission-control-node-{windows-x64.zip,linux-x64.tar.gz,linux-arm64.tar.gz,macos-arm64.tar.gz}\`** — standalone binaries; \`install-node.ps1\` / \`install-node.sh\` set up the background service.
 
           ### Mobile

@@ -243,7 +243,19 @@ async fn run_serve(args: ServeArgs) -> Result<(), String> {
         open_url_in_browser(&urls.local_url);
     }
 
+    // Check in with every rig PC even when no app is open, so each node's tray shows it is paired.
+    let heartbeat = tokio::spawn({
+        let fleet = Arc::clone(&fleet);
+        async move {
+            loop {
+                fleet.list().await;
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            }
+        }
+    });
+
     wait_for_shutdown_signal().await;
+    heartbeat.abort();
     agents.dispose().await;
     started.close().await;
     Ok(())

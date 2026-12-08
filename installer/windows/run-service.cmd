@@ -2,4 +2,5 @@
 setlocal
 set "BASE_DIR=%USERPROFILE%\.mission-control"
 if not exist "%BASE_DIR%" mkdir "%BASE_DIR%"
-"%~dp0mission-control-node.exe" serve --port 3790 --host 0.0.0.0 --base-dir "%BASE_DIR%" >> "%BASE_DIR%\node.log" 2>&1
+rem The tray writes its own log to %BASE_DIR%\node.log.
+"%~dp0mission-control-node.exe" tray --port 3790 --host 0.0.0.0 --base-dir "%BASE_DIR%"

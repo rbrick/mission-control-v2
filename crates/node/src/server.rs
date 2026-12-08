@@ -1,9 +1,10 @@
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::body::{Body, Bytes};
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
-use axum::extract::{DefaultBodyLimit, Query, State, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Query, State, WebSocketUpgrade};
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -23,6 +24,7 @@ use crate::http::{
     parse_json_value_or_empty,
 };
 use crate::mcp::handle_mcp_request;
+use crate::pairing::{pairing_router, NodeActivity, PairingState, PAIRING_PATH};
 use crate::service::{RigService, TargetsQueryParams};
 use crate::types::{
     ObservatoryCameraServerAction,
@@ -44,6 +46,7 @@ pub struct StartedNodeServer {
     pub port: u16,
     pub host: String,
     pub url: String,
+    pub activity: Arc<NodeActivity>,
     shutdown_tx: Option<oneshot::Sender<()>>,
     handle: Option<JoinHandle<()>>,
 }
@@ -62,6 +65,13 @@ impl StartedNodeServer {
 #[derive(Clone)]
 struct AppState {
     rig: Arc<RigService>,
+    activity: Arc<NodeActivity>,
+}
+
+fn peer_ip<B>(req: &Request<B>) -> Option<std::net::IpAddr> {
+    req.extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(addr)| addr.ip())
 }
 
 async fn is_authorized(
@@ -99,7 +109,12 @@ async fn require_auth_middleware(
     next: Next,
 ) -> Response {
     match is_authorized(&state, req.headers(), &params).await {
-        Ok(true) => next.run(req).await,
+        Ok(true) => {
+            if let Some(ip) = peer_ip(&req) {
+                state.activity.record(ip);
+            }
+            next.run(req).await
+        }
         Ok(false) => json_error(
             StatusCode::UNAUTHORIZED,
             "unauthorized",
@@ -109,7 +124,14 @@ async fn require_auth_middleware(
     }
 }
 
-async fn health_handler(State(state): State<AppState>) -> Response {
+/// Open to anyone; a Mission Control server sends its token so the node knows it is paired.
+async fn health_handler(State(state): State<AppState>, req: Request<Body>) -> Response {
+    let params = HashMap::new();
+    if matches!(is_authorized(&state, req.headers(), &params).await, Ok(true)) {
+        if let Some(ip) = peer_ip(&req) {
+            state.activity.record(ip);
+        }
+    }
     let rigs = state.rig.list_rigs().await;
     json_ok(json!({
         "ok": true,
@@ -126,7 +148,7 @@ const NODE_LANDING_HTML: &str = concat!(
     "<body style=\"font:16px system-ui;max-width:36rem;margin:3rem auto;padding:0 1rem;background:#09090b;color:#fafafa\">",
     "<h1>Mission Control rig node</h1>",
     "<p>This PC runs a rig node: the bridge between its observatory software and your Mission Control server.</p>",
-    "<p>To control it, run <code>mission-control-node pair</code> here, then paste the link in your Mission Control app under <b>Rigs &rarr; Pair rig PC</b>.</p>",
+    "<p>To pair it, open <b>http://127.0.0.1:3790/pair</b> on this PC (or use the tray icon), then paste the link in Mission Control under <b>Rigs &rarr; Pair rig PC</b>.</p>",
     "</body>"
 );
 
@@ -145,6 +167,7 @@ async fn fallback_handler(
         && !pathname.starts_with("/api/")
         && pathname != "/mcp"
         && pathname != OBSERVATORY_CAMERA_STREAM_PATH
+        && pathname != PAIRING_PATH
     {
         return (
             StatusCode::OK,
@@ -580,8 +603,36 @@ async fn handle_camera_socket(mut socket: WebSocket, rig: Arc<RigService>) {
 }
 
 pub async fn start_node_http_server(opts: ServerOptions) -> Result<StartedNodeServer, String> {
+    let formatted_host = if opts.host.contains(':') && !opts.host.starts_with('[') {
+        format!("[{}]", opts.host)
+    } else {
+        opts.host.clone()
+    };
+    let bind_addr = format!("{formatted_host}:{}", opts.port);
+    let listener = TcpListener::bind(&bind_addr)
+        .await
+        .map_err(|err| format!("Failed to bind {bind_addr}: {err}"))?;
+    let local_addr = listener
+        .local_addr()
+        .map_err(|err| format!("Failed reading bound address: {err}"))?;
+    let bound_port = local_addr.port();
+    let display_host = if opts.host == "0.0.0.0" || opts.host == "::" {
+        "127.0.0.1"
+    } else {
+        opts.host.as_str()
+    };
+    let url = format!("http://{display_host}:{bound_port}");
+
+    let activity = Arc::new(NodeActivity::default());
+    let pairing = pairing_router(PairingState {
+        rig: Arc::clone(&opts.rig),
+        activity: Arc::clone(&activity),
+        port: bound_port,
+        host: opts.host.clone(),
+    });
     let state = AppState {
         rig: opts.rig,
+        activity: Arc::clone(&activity),
     };
 
     let protected = Router::new()
@@ -614,37 +665,21 @@ pub async fn start_node_http_server(opts: ServerOptions) -> Result<StartedNodeSe
             require_auth_middleware,
         ));
 
-    let app = Router::new()
+    let api = Router::new()
         .route("/health", get(health_handler))
         .merge(protected)
         .fallback(fallback_handler)
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(middleware::from_fn(cors_middleware))
         .with_state(state);
+    // The pairing routes sit outside the CORS layer so other sites can't read the token.
+    let app = pairing.merge(api);
 
-    let formatted_host = if opts.host.contains(':') && !opts.host.starts_with('[') {
-        format!("[{}]", opts.host)
-    } else {
-        opts.host.clone()
-    };
-    let bind_addr = format!("{formatted_host}:{}", opts.port);
-    let listener = TcpListener::bind(&bind_addr)
-        .await
-        .map_err(|err| format!("Failed to bind {bind_addr}: {err}"))?;
-    let local_addr = listener
-        .local_addr()
-        .map_err(|err| format!("Failed reading bound address: {err}"))?;
-    let bound_port = local_addr.port();
-    let display_host = if opts.host == "0.0.0.0" || opts.host == "::" {
-        "127.0.0.1"
-    } else {
-        opts.host.as_str()
-    };
-    let url = format!("http://{display_host}:{bound_port}");
 
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     let handle = tokio::spawn(async move {
-        let server = axum::serve(listener, app).with_graceful_shutdown(async move {
+        let server = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
+            .with_graceful_shutdown(async move {
             let _ = shutdown_rx.await;
         });
         let _ = server.await;
@@ -654,6 +689,7 @@ pub async fn start_node_http_server(opts: ServerOptions) -> Result<StartedNodeSe
         port: bound_port,
         host: opts.host,
         url,
+        activity,
         shutdown_tx: Some(shutdown_tx),
         handle: Some(handle),
     })

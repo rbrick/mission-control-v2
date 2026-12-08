@@ -87,10 +87,12 @@ impl Fleet {
         self.config.read().await.nodes.clone()
     }
 
-    async fn health(&self, url: &str) -> Result<NodeHealth, String> {
+    /// The token is optional for /health; sending it tells the node it is paired.
+    async fn health(&self, url: &str, token: &str) -> Result<NodeHealth, String> {
         let res = self
             .http
             .get(format!("{url}/health"))
+            .bearer_auth(token)
             .timeout(NODE_TIMEOUT)
             .send()
             .await
@@ -104,7 +106,7 @@ impl Fleet {
     }
 
     async fn view(&self, node: &PairedNode) -> NodeView {
-        match self.health(&node.url).await {
+        match self.health(&node.url, &node.token).await {
             Ok(health) => NodeView {
                 id: node.id.clone(),
                 url: node.url.clone(),
@@ -133,7 +135,7 @@ impl Fleet {
     /// Checks the node answers with this token, then remembers it. Re-pairing a known URL keeps its id.
     pub async fn pair(&self, url: &str, token: Option<&str>) -> Result<NodeView, String> {
         let (url, token) = parse_node_link(url, token)?;
-        let health = self.health(&url).await?;
+        let health = self.health(&url, &token).await?;
         if health.role.as_deref() == Some("server") {
             return Err(format!(
                 "{url} is a Mission Control server, not a rig node. Pair the rig PC's node link instead."

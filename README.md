@@ -20,7 +20,7 @@ Setup is two steps: run `mission-control-server` and open the link it prints, th
 GitHub Actions builds and publishes every push to `main` and `v*` tag to [GitHub Releases](https://github.com/rbrick/mission-control-v2/releases/latest):
 
 - **Mission Control server:** `mission-control-server-{windows-x64.zip,linux-x64.tar.gz,linux-arm64.tar.gz,macos-arm64.tar.gz}` (or the bare executables). Extract and run `start-server.cmd` / `./start-server.sh`; it prints a one-click `#token=` link for this computer, your LAN and Tailscale.
-- **Rig node, Windows installer:** `mission-control-node-windows-x64-setup.exe` (interactive, with auto-detection, sign-in auto-start, `PATH` and a Start Menu shortcut that shows the pairing link) or `mission-control-node-windows-x64.msi` (per-user, installs to `%LOCALAPPDATA%\Programs\Mission Control Node`).
+- **Rig node on Windows:** download `mission-control-node-windows-x64.exe` and double-click it. It installs itself to `%LOCALAPPDATA%ProgramsMission Control Node`, finds your rigs, starts at sign-in with a tray icon and opens the pairing page. The tray icon turns green once your Mission Control server is in touch; its menu copies the pairing link, rescans for rigs and toggles start at sign-in. Remove it from **Settings → Apps**. `mission-control-node-windows-x64.msi` does the same install for scripted deployment.
 - **Rig node, archives:** `mission-control-node-{windows-x64.zip,linux-x64.tar.gz,linux-arm64.tar.gz,macos-arm64.tar.gz}` — extract and run `start-node.cmd` / `./start-node.sh`.
 - **Android app:** `mission-control-android-arm64.apk` — sideload it, then paste your server's link into the connect screen. (iOS builds aren't published yet.)
 
@@ -38,7 +38,7 @@ While this repository is private, set `GH_TOKEN` (or `GITHUB_TOKEN`, or pass `--
 
 ### Rig node background service installer
 
-Installs `mission-control-node` to your user bin directory (`%LOCALAPPDATA%\mission-control-node\bin` on Windows or `~/.local/bin` on Linux/macOS), registers a hidden auto-start service on port `3790`, runs auto-detection (`setup`), and prints the links that pair it with your Mission Control server:
+For headless rig PCs (Linux, Raspberry Pi, or Windows without the tray). Installs `mission-control-node` to your user bin directory (`%LOCALAPPDATA%\mission-control-node\bin` on Windows or `~/.local/bin` on Linux/macOS), registers a hidden auto-start service on port `3790`, runs auto-detection (`setup`), and prints the links that pair it with your Mission Control server:
 
 - **Windows (PowerShell):**
   ```powershell
@@ -63,7 +63,7 @@ Both installers automatically prefer an adjacent binary or GitHub release asset 
   - ASCOM Alpaca servers (UDP broadcast on port `32227` + localhost `11111`/`32323`),
   - Local INDI TCP servers (`7624`).
 - **Connecting:** `mission-control-server serve` and `mission-control-server pair` print `#token=` links for localhost, LAN, and Tailscale (`serve --open` opens one). Opening or pasting a link connects and strips the token from the URL bar.
-- **Pairing rig PCs:** `mission-control-node pair` prints the rig PC's link. Paste it under **Pair rig PC** in the app, or run `mission-control-server add-node <link>`. The server keeps each node's token; clients never see it.
+- **Pairing rig PCs:** on Windows the tray's **Pair with Mission Control…** opens a pairing page on the rig PC (`http://127.0.0.1:3790/pair`, reachable only from that PC) with the link to copy; anywhere, `mission-control-node pair` prints it. Paste it under **Pair rig PC** in the app, or run `mission-control-server add-node <link>`. The server keeps each node's token; clients never see it.
 
 ## Development Quickstart
 

@@ -1,3 +1,6 @@
+#[cfg(windows)]
+mod desktop;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -10,7 +13,7 @@ use mission_control_node::discovery::{
     build_connect_urls, discover_local_observatories, format_rig_summary, ConnectUrls,
     DiscoverLocalOptions,
 };
-use mission_control_node::server::{start_node_http_server, ServerOptions};
+use mission_control_node::server::{start_node_http_server, ServerOptions, StartedNodeServer};
 use mission_control_node::service::RigService;
 use mission_control_node::types::{ObservatoryDiscoveryReport, RigConfig};
 
@@ -45,6 +48,18 @@ enum Commands {
     Status(StatusArgs),
     /// Download and install the latest release in place of this executable
     Update(UpdateArgs),
+    /// Run the node with a notification-area icon (what Windows starts at sign-in)
+    #[cfg(windows)]
+    Tray(ServeArgs),
+    /// Install for this Windows user: start at sign-in, Start menu, Installed apps
+    #[cfg(windows)]
+    Install,
+    /// Remove the Windows install (settings in the node directory are kept)
+    #[cfg(windows)]
+    Uninstall {
+        #[arg(long)]
+        quiet: bool,
+    },
 }
 
 #[derive(Args, Debug, Clone)]
@@ -211,8 +226,16 @@ async fn wait_for_shutdown_signal() {
     }
 }
 
-async fn run_serve(args: ServeArgs) -> Result<(), String> {
-    let base_dir = args.base_dir.unwrap_or_else(default_node_dir);
+struct RunningNode {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    base_dir: PathBuf,
+    rig: Arc<RigService>,
+    started: StartedNodeServer,
+}
+
+/// Starts the node and prints how to pair it (to the console, or the log in tray mode).
+async fn start_node(args: &ServeArgs) -> Result<RunningNode, String> {
+    let base_dir = args.base_dir.clone().unwrap_or_else(default_node_dir);
     let mut config = load_node_config(&base_dir).await?;
     let rig = Arc::new(RigService::new(base_dir.clone(), None));
     let mut first_boot_warnings = Vec::new();
@@ -228,7 +251,7 @@ async fn run_serve(args: ServeArgs) -> Result<(), String> {
         }
     }
 
-    let mut started = start_node_http_server(ServerOptions {
+    let started = start_node_http_server(ServerOptions {
         rig: Arc::clone(&rig),
         port: args.port,
         host: args.host.clone(),
@@ -238,7 +261,8 @@ async fn run_serve(args: ServeArgs) -> Result<(), String> {
     let urls = build_connect_urls(started.port, &args.host, &config.token);
 
     println!(
-        "Mission Control rig node listening on {} (dir: {})",
+        "Mission Control rig node {} listening on {} (dir: {})",
+        env!("CARGO_PKG_VERSION"),
         started.url,
         base_dir.display()
     );
@@ -263,18 +287,92 @@ async fn run_serve(args: ServeArgs) -> Result<(), String> {
     for warning in &first_boot_warnings {
         println!("Warning: {warning}");
     }
+    Ok(RunningNode { base_dir, rig, started })
+}
+
+async fn run_serve(args: ServeArgs) -> Result<(), String> {
+    let RunningNode { rig, mut started, .. } = start_node(&args).await?;
     wait_for_shutdown_signal().await;
     started.close().await;
     rig.dispose().await;
     Ok(())
 }
 
+#[cfg(windows)]
+async fn run_tray(args: ServeArgs) -> Result<(), String> {
+    use mission_control_node::pairing::{pairing_snapshot, PairingState};
+    use tokio::sync::mpsc::unbounded_channel;
+
+    let base_dir = args.base_dir.clone().unwrap_or_else(default_node_dir);
+    tokio::fs::create_dir_all(&base_dir).await.map_err(|e| e.to_string())?;
+    let _ = desktop::redirect_output(&base_dir.join("node.log"));
+    let RunningNode { base_dir, rig, mut started } = start_node(&args).await?;
+    let pid_file = base_dir.join(desktop::PID_FILE);
+    let _ = tokio::fs::write(&pid_file, std::process::id().to_string()).await;
+
+    let pairing = PairingState {
+        rig: Arc::clone(&rig),
+        activity: Arc::clone(&started.activity),
+        port: started.port,
+        host: args.host.clone(),
+    };
+    let snapshot: desktop::SharedSnapshot = Default::default();
+    let refresher = tokio::spawn({
+        let snapshot = Arc::clone(&snapshot);
+        async move {
+            loop {
+                if let Ok(next) = pairing_snapshot(&pairing).await {
+                    *snapshot.lock().unwrap() = Some(next);
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            }
+        }
+    });
+
+    let (tx, mut commands) = unbounded_channel();
+    desktop::spawn_tray(snapshot, started.port, base_dir.clone(), tx);
+    loop {
+        tokio::select! {
+            command = commands.recv() => match command {
+                Some(desktop::TrayCommand::Rescan) => match rig.auto_setup(false).await {
+                    Ok(result) if !result.added.is_empty() => {
+                        let added: Vec<String> = result.added.iter().map(format_rig_summary).collect();
+                        println!("Rescan added: {}", added.join("; "));
+                    }
+                    Ok(result) => println!("Rescan found no new rigs. {}", result.discovery.warnings.join(" ")),
+                    Err(err) => println!("Rescan failed: {err}"),
+                },
+                Some(desktop::TrayCommand::Quit) | None => break,
+            },
+            _ = wait_for_shutdown_signal() => break,
+        }
+    }
+    refresher.abort();
+    started.close().await;
+    rig.dispose().await;
+    let _ = tokio::fs::remove_file(pid_file).await;
+    Ok(())
+}
+
 async fn run_cli() -> Result<(), String> {
     let cli = Cli::parse();
-    let cmd = cli.command.unwrap_or(Commands::Serve(cli.serve));
+    let cmd = cli.command.unwrap_or(Commands::Serve(cli.serve.clone()));
 
     match cmd {
         Commands::Serve(args) => run_serve(args).await,
+        #[cfg(windows)]
+        Commands::Tray(args) => run_tray(args).await,
+        #[cfg(windows)]
+        Commands::Install => {
+            let defaults = cli.serve;
+            let base_dir = defaults.base_dir.unwrap_or_else(default_node_dir);
+            desktop::launch(defaults.port, &base_dir, true)
+        }
+        #[cfg(windows)]
+        Commands::Uninstall { quiet } => {
+            let base_dir = cli.serve.base_dir.unwrap_or_else(default_node_dir);
+            desktop::uninstall(&base_dir, quiet)
+        }
         Commands::Update(args) => {
             use mission_control_node::update::{run_update, UpdateOutcome};
             let token = args
@@ -405,10 +503,33 @@ async fn run_cli() -> Result<(), String> {
     }
 }
 
-#[tokio::main]
-async fn main() {
-    if let Err(err) = run_cli().await {
+/// On Windows a bare double-click installs the node and opens its pairing page.
+#[cfg(windows)]
+fn double_click() -> bool {
+    if std::env::args_os().len() > 1 {
+        return false;
+    }
+    let defaults = Cli::parse_from(["mission-control-node"]).serve;
+    let base_dir = defaults.base_dir.unwrap_or_else(default_node_dir);
+    if let Err(err) = desktop::launch(defaults.port, &base_dir, false) {
+        desktop::message_box(&err, true);
+        std::process::exit(1);
+    }
+    true
+}
+
+fn main() {
+    #[cfg(windows)]
+    if double_click() {
+        return;
+    }
+    let runtime = tokio::runtime::Runtime::new().expect("start tokio runtime");
+    if let Err(err) = runtime.block_on(run_cli()) {
         eprintln!("{err}");
+        #[cfg(windows)]
+        if std::env::args_os().nth(1).is_some_and(|a| a == "install" || a == "uninstall") {
+            desktop::message_box(&err, true);
+        }
         std::process::exit(1);
     }
 }
