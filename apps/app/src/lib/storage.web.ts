@@ -1,37 +1,23 @@
-export interface SavedNodeConnection {
-  readonly baseUrl: string;
-  readonly token: string;
-}
+import { parseFleet, type SavedFleet } from "./fleet";
 
-const STORAGE_KEY = "mission_control_connection_v1";
+export type { SavedFleet, SavedNodeConnection } from "./fleet";
 
-export async function loadNodeConnection(): Promise<SavedNodeConnection | null> {
+const STORAGE_KEY = "mission_control_fleet_v1";
+const LEGACY_KEY = "mission_control_connection_v1";
+
+export async function loadFleet(): Promise<SavedFleet> {
   try {
-    const raw = globalThis.localStorage?.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<SavedNodeConnection> | null;
-    if (
-      parsed &&
-      typeof parsed.baseUrl === "string" &&
-      parsed.baseUrl.trim() !== "" &&
-      typeof parsed.token === "string" &&
-      parsed.token.trim() !== ""
-    ) {
-      return { baseUrl: parsed.baseUrl.trim(), token: parsed.token.trim() };
-    }
-    return null;
+    const storage = globalThis.localStorage;
+    return parseFleet(storage?.getItem(STORAGE_KEY) ?? null, storage?.getItem(LEGACY_KEY) ?? null);
   } catch {
-    return null;
+    return parseFleet(null, null);
   }
 }
 
-export async function saveNodeConnection(connection: SavedNodeConnection | null): Promise<void> {
+export async function saveFleet(fleet: SavedFleet): Promise<void> {
   try {
-    if (connection === null) {
-      globalThis.localStorage?.removeItem(STORAGE_KEY);
-      return;
-    }
-    globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(connection));
+    globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(fleet));
+    globalThis.localStorage?.removeItem(LEGACY_KEY);
   } catch {
     // Ignore storage quota or SSR errors.
   }

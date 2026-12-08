@@ -1,43 +1,30 @@
 import * as SecureStore from "expo-secure-store";
 
-export interface SavedNodeConnection {
-  readonly baseUrl: string;
-  readonly token: string;
-}
+import { EMPTY_FLEET, parseFleet, type SavedFleet } from "./fleet";
 
-const STORAGE_KEY = "mission_control_connection_v1";
-let memoryFallback: SavedNodeConnection | null = null;
+export type { SavedFleet, SavedNodeConnection } from "./fleet";
 
-export async function loadNodeConnection(): Promise<SavedNodeConnection | null> {
+const STORAGE_KEY = "mission_control_fleet_v1";
+const LEGACY_KEY = "mission_control_connection_v1";
+let memoryFallback: SavedFleet = EMPTY_FLEET;
+
+export async function loadFleet(): Promise<SavedFleet> {
   try {
     const raw = await SecureStore.getItemAsync(STORAGE_KEY);
-    if (!raw) return memoryFallback;
-    const parsed = JSON.parse(raw) as Partial<SavedNodeConnection> | null;
-    if (
-      parsed &&
-      typeof parsed.baseUrl === "string" &&
-      parsed.baseUrl.trim() !== "" &&
-      typeof parsed.token === "string" &&
-      parsed.token.trim() !== ""
-    ) {
-      const value = { baseUrl: parsed.baseUrl.trim(), token: parsed.token.trim() };
-      memoryFallback = value;
-      return value;
-    }
+    const legacy = raw ? null : await SecureStore.getItemAsync(LEGACY_KEY);
+    if (!raw && !legacy) return memoryFallback;
+    memoryFallback = parseFleet(raw, legacy);
     return memoryFallback;
   } catch {
     return memoryFallback;
   }
 }
 
-export async function saveNodeConnection(connection: SavedNodeConnection | null): Promise<void> {
-  memoryFallback = connection;
+export async function saveFleet(fleet: SavedFleet): Promise<void> {
+  memoryFallback = fleet;
   try {
-    if (connection === null) {
-      await SecureStore.deleteItemAsync(STORAGE_KEY);
-      return;
-    }
-    await SecureStore.setItemAsync(STORAGE_KEY, JSON.stringify(connection));
+    await SecureStore.setItemAsync(STORAGE_KEY, JSON.stringify(fleet));
+    await SecureStore.deleteItemAsync(LEGACY_KEY);
   } catch {
     // Keep memoryFallback when secure store is unavailable on a simulator/dev environment.
   }

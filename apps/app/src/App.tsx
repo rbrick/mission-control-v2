@@ -1,5 +1,5 @@
 import { PortalHost } from "@rn-primitives/portal";
-import { Moon, Plug, Sun, Telescope } from "lucide-react-native";
+import { ChevronDown, Moon, Sun, Telescope } from "lucide-react-native";
 import * as React from "react";
 import { ScrollView, StatusBar, View } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
@@ -10,6 +10,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "./components/ui/tabs";
 import { Text } from "./components/ui/text";
 import { AgentsView } from "./features/agents/AgentsView";
 import { ConnectCard } from "./features/connection/ConnectCard";
+import { FleetPanel, useActiveRigLabel } from "./features/connection/FleetPanel";
 import { DashboardView } from "./features/observatory/DashboardView";
 import { ProvidersSettingsView } from "./features/providers/ProvidersSettingsView";
 import { TargetsAndSequencesView } from "./features/targets/TargetsAndSequencesView";
@@ -19,7 +20,9 @@ type MainTab = "observatory" | "targets" | "providers" | "agents";
 
 function MissionControlShell() {
   const { theme } = useUniwind();
-  const { hydrated, connection, disconnect } = useNode();
+  const { hydrated, connection, activeRigId } = useNode();
+  const rigLabel = useActiveRigLabel();
+  const [fleetOpen, setFleetOpen] = React.useState(false);
   const [tab, setTab] = React.useState<MainTab>("observatory");
   const [agentDraft, setAgentDraft] = React.useState<{ text: string; nonce: number }>();
   const askAgent = (text: string) => {
@@ -55,9 +58,14 @@ function MissionControlShell() {
               )}
             </Button>
             {connection ? (
-              <Button variant="outline" size="sm" onPress={() => void disconnect()}>
-                <Plug size={13} color={isDark ? "#fafafa" : "#09090b"} />
-                <Text>Disconnect</Text>
+              <Button
+                variant={fleetOpen ? "secondary" : "outline"}
+                size="sm"
+                className="max-w-64"
+                onPress={() => setFleetOpen((open) => !open)}
+              >
+                <Text numberOfLines={1}>{rigLabel}</Text>
+                <ChevronDown size={13} color={isDark ? "#fafafa" : "#09090b"} />
               </Button>
             ) : null}
           </View>
@@ -69,6 +77,8 @@ function MissionControlShell() {
           {!hydrated ? null : !connection ? (
             <ConnectCard />
           ) : (
+            <>
+            {fleetOpen ? <FleetPanel onClose={() => setFleetOpen(false)} /> : null}
             <Tabs value={tab} onValueChange={(next) => setTab(next as MainTab)}>
               <TabsList className="mb-2 self-start">
                 <TabsTrigger value="observatory">
@@ -86,18 +96,23 @@ function MissionControlShell() {
               </TabsList>
 
               <TabsContent value="observatory">
-                <DashboardView onOpenProviders={() => setTab("providers")} />
+                {/* Keyed so each rig starts from its own state rather than the last one's. */}
+                <DashboardView
+                  key={`${connection.baseUrl}|${activeRigId ?? ""}`}
+                  onOpenProviders={() => setTab("providers")}
+                />
               </TabsContent>
               <TabsContent value="targets">
-                <TargetsAndSequencesView onAskAgent={askAgent} />
+                <TargetsAndSequencesView key={connection.baseUrl} onAskAgent={askAgent} />
               </TabsContent>
               <TabsContent value="providers">
-                <ProvidersSettingsView />
+                <ProvidersSettingsView key={connection.baseUrl} />
               </TabsContent>
               <TabsContent value="agents">
-                <AgentsView draft={agentDraft} />
+                <AgentsView key={connection.baseUrl} draft={agentDraft} />
               </TabsContent>
             </Tabs>
+            </>
           )}
         </View>
       </ScrollView>

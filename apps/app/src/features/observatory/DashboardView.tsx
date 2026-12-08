@@ -1,6 +1,6 @@
 import { Play, RefreshCw, ShieldAlert, ShieldCheck, Sparkles, Telescope } from "lucide-react-native";
 import * as React from "react";
-import { ScrollView, useWindowDimensions, View } from "react-native";
+import { useWindowDimensions, View } from "react-native";
 
 import { Alert, AlertDescription, AlertTitle } from "../../components/ui/alert";
 import { Badge } from "../../components/ui/badge";
@@ -23,7 +23,6 @@ export function DashboardView({
   const {
     client,
     activeRigId,
-    setActiveRigId,
     status,
     statusLoading,
     statusError,
@@ -92,7 +91,6 @@ export function DashboardView({
     }
   };
 
-  const rigs = status?.rigs ?? [];
   const devices = status?.devices ?? [];
   const connectedCount = devices.filter((d) => d.connected).length;
   const namedDevices = devices.filter((d) => d.connected || d.name !== "");
@@ -134,30 +132,6 @@ export function DashboardView({
 
   return (
     <View className="gap-4">
-      {rigs.length > 1 ? (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-          <View className="flex-row items-center gap-2">
-            {rigs.map((rig) => {
-              const selected = rig.id === (activeRigId ?? status?.rigId);
-              return (
-                <Button
-                  key={rig.id}
-                  variant={selected ? "default" : "outline"}
-                  size="sm"
-                  onPress={() => {
-                    setStartError(null);
-                    setProfiles(null);
-                    setActiveRigId(rig.id);
-                  }}
-                >
-                  <Text>{`${rig.name} (${rig.provider.toUpperCase()})`}</Text>
-                </Button>
-              );
-            })}
-          </View>
-        </ScrollView>
-      ) : null}
-
       <Card>
         <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 pb-3">
           <View className="flex-row items-center gap-2.5">

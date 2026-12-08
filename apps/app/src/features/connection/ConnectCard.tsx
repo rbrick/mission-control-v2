@@ -17,20 +17,22 @@ import { Text } from "../../components/ui/text";
 import { parsePastedConnectString } from "../../lib/connectLink";
 import { useNode } from "../../state/nodeContext";
 
-export function ConnectCard() {
+/** Pairs a node. With `onDone` it adds another rig PC to the fleet instead of being the first. */
+export function ConnectCard({ onDone }: { readonly onDone?: () => void } = {}) {
   const { suggestedOriginUrl, autoConnectError, connect } = useNode();
-  const [baseUrl, setBaseUrl] = React.useState(
-    () => suggestedOriginUrl ?? "http://127.0.0.1:3790",
+  const adding = onDone !== undefined;
+  const [baseUrl, setBaseUrl] = React.useState(() =>
+    adding ? "" : (suggestedOriginUrl ?? "http://127.0.0.1:3790"),
   );
   const [token, setToken] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
 
   React.useEffect(() => {
-    if (suggestedOriginUrl) {
+    if (suggestedOriginUrl && !adding) {
       setBaseUrl(suggestedOriginUrl);
     }
-  }, [suggestedOriginUrl]);
+  }, [suggestedOriginUrl, adding]);
 
   const handleBaseUrlChange = (text: string) => {
     const parsed = parsePastedConnectString(text);
@@ -54,7 +56,7 @@ export function ConnectCard() {
     setToken(text);
   };
 
-  const displayedError = error ?? autoConnectError;
+  const displayedError = error ?? (adding ? null : autoConnectError);
 
   const handleConnect = async () => {
     if (!baseUrl.trim() || !token.trim()) {
@@ -65,6 +67,7 @@ export function ConnectCard() {
     setError(null);
     try {
       await connect({ baseUrl, token });
+      onDone?.();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -73,16 +76,17 @@ export function ConnectCard() {
   };
 
   return (
-    <View className="mx-auto w-full max-w-md py-6">
+    <View className={adding ? "w-full max-w-md" : "mx-auto w-full max-w-md py-6"}>
       <Card>
         <CardHeader>
           <View className="flex-row items-center gap-2">
             <Server size={18} color="#fafafa" />
-            <CardTitle>Connect to Observatory Node</CardTitle>
+            <CardTitle>{adding ? "Pair another rig PC" : "Connect to Observatory Node"}</CardTitle>
           </View>
           <CardDescription>
-            Connect to a running Mission Control Node (NINA, ASCOM Alpaca, or INDI) over LAN or
-            Tailscale.
+            {adding
+              ? "Each rig PC runs its own Mission Control Node. Paste its connect link to control it from here too."
+              : "Connect to a running Mission Control Node (NINA, ASCOM Alpaca, or INDI) over LAN or Tailscale."}
           </CardDescription>
         </CardHeader>
         <CardContent className="gap-4">
@@ -121,10 +125,17 @@ export function ConnectCard() {
             </Alert>
           ) : null}
 
-          <Button disabled={busy} onPress={() => void handleConnect()}>
-            <Plug size={15} color="#18181b" />
-            <Text>{busy ? "Connecting..." : "Connect Node"}</Text>
-          </Button>
+          <View className="flex-row gap-2">
+            <Button className="flex-1" disabled={busy} onPress={() => void handleConnect()}>
+              <Plug size={15} color="#18181b" />
+              <Text>{busy ? "Connecting..." : adding ? "Pair node" : "Connect Node"}</Text>
+            </Button>
+            {adding ? (
+              <Button variant="outline" disabled={busy} onPress={onDone}>
+                <Text>Cancel</Text>
+              </Button>
+            ) : null}
+          </View>
 
           <View className="rounded-lg border border-border bg-muted/50 p-3">
             <Text className="text-xs font-medium text-foreground">Quick start</Text>

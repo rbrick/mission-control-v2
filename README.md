@@ -4,6 +4,8 @@ Standalone Rust observatory control node (single self-contained executable with 
 
 ## Architecture
 
+Run one **node** on each rig PC. The node is the go-between for that PC's rig software (NINA, ASCOM Alpaca, INDI) and reports its rigs over the network. The **app** pairs with as many nodes as you have; its header lists every rig on every paired rig PC, and picking one drives that rig wherever it runs.
+
 - **`crates/node`** (`mission-control-node`) — Self-contained Rust binary (Axum HTTP/WebSocket + MCP server) embedding the built Expo web UI (`MISSION_CONTROL_EMBED_WEB=1`). Exposes multi-provider rig drivers (**NINA Advanced API v2**, **ASCOM Alpaca REST v1**, **INDI XML-over-TCP**), zero-config local discovery, deep-sky catalog & night planner, RTSP/RTP H.264 pier camera streamer, and local agent CLI login/prompt bridge. Requires **zero Node.js runtime** to run.
 - **`apps/app`** (`@mission-control/app`) — Single consolidated Expo / React Native universal app targeting **Web, iOS, and Android**, styled with **Tailwind CSS v4 (Uniwind)** and **shadcn/ui** components (`@rn-primitives/*`, `class-variance-authority`, `lucide-react-native`).
 - **`packages/protocol`** (`@mission-control/protocol`) — Shared TypeScript/Effect Schemas, fMP4 muxer, camera WebSocket helper, and typed Fetch API client used by `@mission-control/app`.
@@ -56,7 +58,7 @@ Both installers automatically prefer an adjacent binary or GitHub release asset 
   - Installed `NINA.exe`, `.profile` files (ordered most-recently-used), and whether the **Advanced API** plugin is installed in `%LOCALAPPDATA%\NINA\Plugins`,
   - ASCOM Alpaca servers (UDP broadcast on port `32227` + localhost `11111`/`32323`),
   - Local INDI TCP servers (`7624`).
-- **One-click Web App links:** `mission-control-node serve` and `mission-control-node pair --open` print `#token=` fragment URLs for localhost, LAN, and Tailscale. Opening or pasting a link automatically connects and strips `#token=` from the browser URL bar.
+- **One-click Web App links:** `mission-control-node serve` and `mission-control-node pair --open` print `#token=` fragment URLs for localhost, LAN, and Tailscale. Opening or pasting a link automatically connects and strips `#token=` from the browser URL bar. To add another rig PC, open the rig switcher in the header and choose **Pair rig PC**.
 
 ## Development Quickstart
 

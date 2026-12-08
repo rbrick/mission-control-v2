@@ -1,5 +1,1 @@
-export {
-  loadNodeConnection,
-  saveNodeConnection,
-  type SavedNodeConnection,
-} from "./storage.web";
+export { loadFleet, saveFleet, type SavedFleet, type SavedNodeConnection } from "./storage.web";
