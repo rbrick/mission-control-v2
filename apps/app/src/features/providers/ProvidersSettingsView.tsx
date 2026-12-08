@@ -3,7 +3,7 @@ import type {
   ObservatoryProviderKind,
 } from "@mission-control/protocol/observatory";
 import type { RigConfig } from "@mission-control/protocol/settings";
-import { Plus, Search, Server, Trash2 } from "lucide-react-native";
+import { Pencil, Plus, Search, Server, Trash2 } from "lucide-react-native";
 import * as React from "react";
 import { View } from "react-native";
 
@@ -17,6 +17,8 @@ import { Separator } from "../../components/ui/separator";
 import { Switch } from "../../components/ui/switch";
 import { Text } from "../../components/ui/text";
 import { useNode } from "../../state/nodeContext";
+import { PierCameraSettingsCard } from "./PierCameraSettingsCard";
+import { RigEditForm } from "./RigEditForm";
 
 export function ProvidersSettingsView() {
   const { client, config, refreshConfig, refreshStatus } = useNode();
@@ -40,16 +42,12 @@ export function ProvidersSettingsView() {
   const [indiHost, setIndiHost] = React.useState("127.0.0.1");
   const [indiPort, setIndiPort] = React.useState("7624");
 
-  const [pierRtspUrl, setPierRtspUrl] = React.useState(config?.pierCameraRtspUrl ?? "");
   const [busy, setBusy] = React.useState(false);
+  const [editingRigId, setEditingRigId] = React.useState<string | null>(null);
   const [feedback, setFeedback] = React.useState<{
     readonly ok: boolean;
     readonly text: string;
   } | null>(null);
-
-  React.useEffect(() => {
-    setPierRtspUrl(config?.pierCameraRtspUrl ?? "");
-  }, [config?.pierCameraRtspUrl]);
 
   if (!client) return null;
 
@@ -184,6 +182,25 @@ export function ProvidersSettingsView() {
     }
   };
 
+  const handleUpdateRig = async (next: RigConfig, makeDefault: boolean) => {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await client.patchConfig({
+        rigs: rigs.map((rig) => (rig.id === next.id ? next : rig)),
+        ...(makeDefault ? { defaultRigId: next.id } : {}),
+      });
+      await refreshConfig();
+      await refreshStatus();
+      setEditingRigId(null);
+      setFeedback({ ok: true, text: `Updated ${next.name}.` });
+    } catch (cause) {
+      setFeedback({ ok: false, text: cause instanceof Error ? cause.message : String(cause) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleRemoveRig = async (id: string) => {
     setBusy(true);
     setFeedback(null);
@@ -198,21 +215,6 @@ export function ProvidersSettingsView() {
       await refreshConfig();
       await refreshStatus();
       setFeedback({ ok: true, text: `Removed rig "${id}".` });
-    } catch (cause) {
-      setFeedback({ ok: false, text: cause instanceof Error ? cause.message : String(cause) });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleSaveCameraUrl = async () => {
-    setBusy(true);
-    setFeedback(null);
-    try {
-      await client.patchConfig({ pierCameraRtspUrl: pierRtspUrl.trim() });
-      await refreshConfig();
-      await refreshStatus();
-      setFeedback({ ok: true, text: "Updated pier camera RTSP URL." });
     } catch (cause) {
       setFeedback({ ok: false, text: cause instanceof Error ? cause.message : String(cause) });
     } finally {
@@ -300,7 +302,17 @@ export function ProvidersSettingsView() {
               No observatory rigs configured yet. Add one below.
             </Text>
           ) : (
-            rigs.map((rig) => (
+            rigs.map((rig) =>
+              editingRigId === rig.id ? (
+                <RigEditForm
+                  key={rig.id}
+                  rig={rig}
+                  isDefault={config?.defaultRigId === rig.id}
+                  busy={busy}
+                  onSave={(next, makeDefault) => void handleUpdateRig(next, makeDefault)}
+                  onCancel={() => setEditingRigId(null)}
+                />
+              ) : (
               <View
                 key={rig.id}
                 className="flex-row items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 p-3"
@@ -327,12 +339,21 @@ export function ProvidersSettingsView() {
                   variant="ghost"
                   size="icon"
                   disabled={busy}
+                  onPress={() => setEditingRigId(rig.id)}
+                >
+                  <Pencil size={14} color="#a1a1aa" />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  disabled={busy}
                   onPress={() => void handleRemoveRig(rig.id)}
                 >
                   <Trash2 size={15} color="#ef4444" />
                 </Button>
               </View>
-            ))
+              ),
+            )
           )}
 
           <Separator className="my-1" />
@@ -470,28 +491,7 @@ export function ProvidersSettingsView() {
         </CardContent>
       </Card>
 
-      <Card>
-        <CardHeader className="pb-3">
-          <CardTitle>Pier Camera RTSP</CardTitle>
-          <CardDescription>
-            Optional H.264 RTSP URL streamed through the node over WebSocket to any connected client.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="gap-3">
-          <View className="flex-row gap-2">
-            <Input
-              className="flex-1"
-              value={pierRtspUrl}
-              onChangeText={setPierRtspUrl}
-              autoCapitalize="none"
-              placeholder="rtsp://127.0.0.1:8554/piercam"
-            />
-            <Button variant="outline" disabled={busy} onPress={() => void handleSaveCameraUrl()}>
-              <Text>Save</Text>
-            </Button>
-          </View>
-        </CardContent>
-      </Card>
+      {config ? <PierCameraSettingsCard /> : null}
     </View>
   );
 }

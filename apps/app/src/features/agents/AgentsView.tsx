@@ -3,7 +3,7 @@ import type {
   AgentProviderKind,
   AgentProviderStatus,
 } from "@mission-control/protocol/agents";
-import { Bot, ExternalLink, RefreshCw, Send } from "lucide-react-native";
+import { Bot, ExternalLink, RefreshCw } from "lucide-react-native";
 import * as React from "react";
 import { Linking, View } from "react-native";
 
@@ -11,20 +11,20 @@ import { Alert, AlertDescription } from "../../components/ui/alert";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../../components/ui/card";
-import { Input } from "../../components/ui/input";
-import { Label } from "../../components/ui/label";
 import { Text } from "../../components/ui/text";
 import { useNode } from "../../state/nodeContext";
+import { AgentChat } from "./AgentChat";
 
-export function AgentsView() {
+export function AgentsView({
+  draft,
+}: {
+  readonly draft?: { readonly text: string; readonly nonce: number } | undefined;
+}) {
   const { client, activeRigId } = useNode();
   const [providers, setProviders] = React.useState<ReadonlyArray<AgentProviderStatus>>([]);
   const [loading, setLoading] = React.useState(false);
   const [activeLogin, setActiveLogin] = React.useState<AgentLoginSession | null>(null);
   const [selectedAgent, setSelectedAgent] = React.useState<AgentProviderKind>("claude");
-  const [promptText, setPromptText] = React.useState("");
-  const [promptReply, setPromptReply] = React.useState<string | null>(null);
-  const [promptBusy, setPromptBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
 
   const loadProviders = React.useCallback(async () => {
@@ -64,6 +64,9 @@ export function AgentsView() {
 
   if (!client) return null;
 
+  const signedIn = providers.filter((p) => p.installed && p.authenticated);
+  const chatProvider = signedIn.find((p) => p.id === selectedAgent) ?? signedIn[0];
+
   const startSignIn = async (provider: AgentProviderKind) => {
     setError(null);
     try {
@@ -82,24 +85,6 @@ export function AgentsView() {
       await loadProviders();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
-    }
-  };
-
-  const askAgent = async () => {
-    if (!promptText.trim() || promptBusy) return;
-    setPromptBusy(true);
-    setError(null);
-    try {
-      const res = await client.promptAgent({
-        provider: selectedAgent,
-        prompt: promptText.trim(),
-        ...(activeRigId ? { rigId: activeRigId } : {}),
-      });
-      setPromptReply(res.reply);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setPromptBusy(false);
     }
   };
 
@@ -161,9 +146,18 @@ export function AgentsView() {
               {provider.installed ? (
                 <View className="flex-row gap-2">
                   {provider.authenticated ? (
-                    <Button variant="outline" size="sm" onPress={() => void signOut(provider.id)}>
-                      <Text>Sign out</Text>
-                    </Button>
+                    <>
+                      <Button
+                        variant={chatProvider?.id === provider.id ? "default" : "outline"}
+                        size="sm"
+                        onPress={() => setSelectedAgent(provider.id)}
+                      >
+                        <Text>{chatProvider?.id === provider.id ? "Chatting" : "Chat"}</Text>
+                      </Button>
+                      <Button variant="outline" size="sm" onPress={() => void signOut(provider.id)}>
+                        <Text>Sign out</Text>
+                      </Button>
+                    </>
                   ) : (
                     <Button size="sm" onPress={() => void startSignIn(provider.id)}>
                       <Text>Sign in</Text>
@@ -213,52 +207,11 @@ export function AgentsView() {
         </CardContent>
       </Card>
 
-      <Card>
-        <CardHeader className="pb-3">
-          <CardTitle>Observatory Assistant</CardTitle>
-          <CardDescription>
-            Ask an authenticated local agent to inspect your rig, plan tonight&apos;s target, or run
-            observatory MCP tools.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="gap-3">
-          <View className="flex-row flex-wrap gap-2">
-            {providers
-              .filter((p) => p.installed && p.authenticated)
-              .map((p) => (
-                <Button
-                  key={p.id}
-                  variant={selectedAgent === p.id ? "default" : "outline"}
-                  size="sm"
-                  onPress={() => setSelectedAgent(p.id)}
-                >
-                  <Text>{p.name}</Text>
-                </Button>
-              ))}
-          </View>
-          <View className="gap-1.5">
-            <Label>Prompt</Label>
-            <View className="flex-row gap-2">
-              <Input
-                className="flex-1"
-                value={promptText}
-                onChangeText={setPromptText}
-                placeholder="e.g. What is the rig status and best emission nebula above 40 deg?"
-              />
-              <Button disabled={promptBusy || !promptText.trim()} onPress={() => void askAgent()}>
-                <Send size={13} color="#18181b" />
-                <Text>{promptBusy ? "Running..." : "Ask"}</Text>
-              </Button>
-            </View>
-          </View>
-
-          {promptReply ? (
-            <View className="rounded-lg border border-border bg-muted/30 p-3">
-              <Text className="text-xs leading-relaxed text-foreground">{promptReply}</Text>
-            </View>
-          ) : null}
-        </CardContent>
-      </Card>
+      <AgentChat
+        provider={chatProvider?.id}
+        providerName={chatProvider?.name}
+        draft={draft}
+      />
     </View>
   );
 }

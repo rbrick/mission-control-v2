@@ -49,6 +49,20 @@ enum Commands {
     Status(StatusArgs),
     /// Inspect local AI agent CLIs
     Agents(BaseDirArgs),
+    /// Download and install the latest release in place of this executable
+    Update(UpdateArgs),
+}
+
+#[derive(Args, Debug, Clone)]
+struct UpdateArgs {
+    /// Only report whether a newer release exists
+    #[arg(long)]
+    check: bool,
+    /// GitHub token, needed while the repository is private
+    #[arg(long, env = "GH_TOKEN", hide_env_values = true)]
+    token: Option<String>,
+    #[arg(long, env = "MISSION_CONTROL_UPDATE_REPO", default_value = mission_control_node::update::DEFAULT_REPO)]
+    repo: String,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -381,6 +395,26 @@ async fn run_cli() -> Result<(), String> {
 
     match cmd {
         Commands::Serve(args) => run_serve(args).await,
+        Commands::Update(args) => {
+            use mission_control_node::update::{run_update, UpdateOutcome};
+            let token = args
+                .token
+                .or_else(|| std::env::var("GITHUB_TOKEN").ok())
+                .filter(|t| !t.trim().is_empty());
+            match run_update(&args.repo, token.as_deref(), args.check).await? {
+                UpdateOutcome::UpToDate { version } => {
+                    println!("Mission Control Node {version} is up to date.");
+                }
+                UpdateOutcome::Available { current, latest } => {
+                    println!("Update available: {current} -> {latest}. Run `mission-control-node update` to install it.");
+                }
+                UpdateOutcome::Updated { from, to, path } => {
+                    println!("Updated {from} -> {to} at {}.", path.display());
+                    println!("Restart the node (or sign out and back in on Windows) to run the new version.");
+                }
+            }
+            Ok(())
+        }
         Commands::Discover(args) => {
             let base_dir = args.base_dir.unwrap_or_else(default_node_dir);
             let existing_rigs = read_existing_rigs_read_only(&base_dir).await;

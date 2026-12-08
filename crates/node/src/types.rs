@@ -1192,6 +1192,26 @@ pub struct AgentPromptRequest {
     pub prompt: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rig_id: Option<String>,
+    /// The provider's own conversation id from an earlier reply, to continue that conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// Earlier turns, for providers whose CLI cannot resume a conversation by id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<AgentChatTurn>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentChatRole {
+    User,
+    Assistant,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentChatTurn {
+    pub role: AgentChatRole,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1200,6 +1220,8 @@ pub struct AgentPromptResponse {
     pub provider: AgentProviderKind,
     pub reply: String,
     pub duration_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

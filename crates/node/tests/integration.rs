@@ -639,6 +639,36 @@ async fn serves_multi_provider_mcp_agents_static_web_and_ws_auth() {
         .unwrap()
         .contains("safety monitor"));
 
+    // 5b. Framing block for the app to render as a draggable field of view
+    let frame: Value = client
+        .post(format!("{}/mcp", started.url))
+        .header("authorization", &auth_header)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "mc_observatory_frame",
+                "arguments": { "target": "M42", "raDeg": 83.82, "decDeg": -5.39, "positionAngleDeg": 90 }
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let frame_payload: Value =
+        serde_json::from_str(frame["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let block = frame_payload["block"].as_str().unwrap();
+    assert!(block.starts_with("```mc-frame\n"), "{block}");
+    let inner: Value = serde_json::from_str(
+        block.trim_start_matches("```mc-frame\n").trim_end_matches("\n```"),
+    )
+    .unwrap();
+    assert_eq!(inner["target"], "M42");
+    assert_eq!(inner["positionAngleDeg"], 90.0);
+
     // 6. Agents endpoints: providers, login URL streaming, prompt
     let providers_res: Value = client
         .get(format!("{}/api/agents/providers", started.url))

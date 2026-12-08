@@ -15,9 +15,34 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::types::{
-    AgentLoginSession, AgentLoginSessionState, AgentPromptRequest, AgentPromptResponse,
-    AgentProviderKind, AgentProviderStatus,
+    AgentChatRole, AgentChatTurn, AgentLoginSession, AgentLoginSessionState, AgentPromptRequest,
+    AgentPromptResponse, AgentProviderKind, AgentProviderStatus,
 };
+
+/// Most recent turns only, so a long chat cannot outgrow the command line.
+const TRANSCRIPT_MAX_CHARS: usize = 12_000;
+
+fn transcript(history: &[AgentChatTurn]) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    let mut used = 0;
+    for turn in history.iter().rev() {
+        let who = match turn.role {
+            AgentChatRole::User => "User",
+            AgentChatRole::Assistant => "Assistant",
+        };
+        let line = format!("{who}: {}", turn.text.trim());
+        used += line.len();
+        if used > TRANSCRIPT_MAX_CHARS {
+            break;
+        }
+        lines.push(line);
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+    lines.reverse();
+    format!("Conversation so far:\n{}\n\n", lines.join("\n"))
+}
 
 #[derive(Debug, Clone)]
 pub struct AgentCommandResult {
@@ -719,8 +744,13 @@ impl AgentService {
             .map(|id| format!("Target rig id: {id}. "))
             .unwrap_or_default();
         let system_prompt = format!(
-            "You are an observatory operations assistant for Mission Control. {rig_ctx}Use the mission-control MCP tools to inspect rig status, catalog targets, sequences, config, and equipment safely. Never slew or start an imaging sequence if the safety monitor reports unsafe conditions."
+            "You are an observatory operations assistant for Mission Control. {rig_ctx}Use the mission-control MCP tools to inspect rig status, catalog targets, sequences, config, and equipment safely. Never slew or start an imaging sequence if the safety monitor reports unsafe conditions. When the user should choose or adjust how a target is framed, call mc_observatory_frame and put the fenced block it returns in your reply."
         );
+        let session_id = request
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
 
         if def.id == AgentProviderKind::Claude {
             let token = (self.get_token)().await?;
@@ -748,25 +778,25 @@ impl AgentService {
                 .map_err(|e| e.to_string())?;
 
             let mcp_str = mcp_file.to_string_lossy().to_string();
+            let mut args = vec![
+                "-p",
+                prompt_text,
+                "--output-format",
+                "json",
+                "--mcp-config",
+                &mcp_str,
+                "--strict-mcp-config",
+                "--allowedTools",
+                "mcp__mission-control__*",
+                "--system-prompt",
+                &system_prompt,
+            ];
+            if let Some(id) = session_id {
+                args.extend(["--resume", id]);
+            }
             let result = self
                 .executor
-                .run_command(
-                    &exe,
-                    &[
-                        "-p",
-                        prompt_text,
-                        "--output-format",
-                        "json",
-                        "--mcp-config",
-                        &mcp_str,
-                        "--strict-mcp-config",
-                        "--allowedTools",
-                        "mcp__mission-control__*",
-                        "--system-prompt",
-                        &system_prompt,
-                    ],
-                    Duration::from_secs(90),
-                )
+                .run_command(&exe, &args, Duration::from_secs(180))
                 .await;
             let _ = tokio::fs::remove_file(&mcp_file).await;
 
@@ -781,7 +811,12 @@ impl AgentService {
                 return Err(err);
             }
             let mut reply = result.stdout.trim().to_string();
+            let mut next_session = None;
             if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&reply) {
+                next_session = parsed
+                    .get("session_id")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
                 if let Some(r) = parsed.get("result").and_then(|v| v.as_str()) {
                     reply = r.to_string();
                 }
@@ -790,10 +825,14 @@ impl AgentService {
                 provider: def.id,
                 reply,
                 duration_ms: started.elapsed().as_millis() as u64,
+                session_id: next_session,
             });
         }
 
-        let combined = format!("{system_prompt}\n\nUser request: {prompt_text}");
+        let combined = format!(
+            "{system_prompt}\n\n{}User request: {prompt_text}",
+            transcript(&request.history)
+        );
         let args = match def.id {
             AgentProviderKind::Codex => ["exec", &combined],
             AgentProviderKind::Opencode => ["run", &combined],
@@ -801,7 +840,7 @@ impl AgentService {
         };
         let result = self
             .executor
-            .run_command(&exe, &args, Duration::from_secs(90))
+            .run_command(&exe, &args, Duration::from_secs(180))
             .await;
         if result.exit_code != 0 {
             let err = if !result.stderr.trim().is_empty() {
@@ -817,6 +856,7 @@ impl AgentService {
             provider: def.id,
             reply: result.stdout.trim().to_string(),
             duration_ms: started.elapsed().as_millis() as u64,
+            session_id: None,
         })
     }
 
@@ -832,5 +872,25 @@ impl AgentService {
                     Some(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod transcript_tests {
+    use super::*;
+
+    #[test]
+    fn keeps_the_latest_turns_in_order() {
+        let turn = |role, text: &str| AgentChatTurn { role, text: text.to_string() };
+        let history = vec![
+            turn(AgentChatRole::User, &"x".repeat(TRANSCRIPT_MAX_CHARS)),
+            turn(AgentChatRole::User, "Frame M42"),
+            turn(AgentChatRole::Assistant, "Here is the framing."),
+        ];
+        assert_eq!(
+            transcript(&history),
+            "Conversation so far:\nUser: Frame M42\nAssistant: Here is the framing.\n\n"
+        );
+        assert_eq!(transcript(&[]), "");
     }
 }

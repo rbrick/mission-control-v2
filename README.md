@@ -18,6 +18,17 @@ GitHub Actions automatically builds and publishes every push to `main` and `v*` 
 - **Windows MSI:** run **`mission-control-node-windows-x64.msi`** (per-user silent/enterprise-friendly MSI installing `mission-control-node.exe` to `%LOCALAPPDATA%\Programs\Mission Control Node`, adding `PATH`, and registering sign-in background startup).
 - **Standalone Binaries / Archives:** grab `mission-control-node-windows-x64.zip`, `mission-control-node-linux-x64.tar.gz`, `mission-control-node-linux-arm64.tar.gz`, or `mission-control-node-macos-arm64.tar.gz` — extract and run `start-node.cmd` / `./start-node.sh`, or run the single executable directly with zero Node.js runtime.
 
+### Updating
+
+An installed node updates itself from the latest release, verifying the download against `SHA256SUMS.txt` before swapping the executable:
+
+```bash
+mission-control-node update --check   # report only
+mission-control-node update           # install, then restart the node
+```
+
+While this repository is private, set `GH_TOKEN` (or `GITHUB_TOKEN`, or pass `--token`) to a token that can read it.
+
 ### Option 2: Background Service Installer
 
 Installs `mission-control-node` to your user bin directory (`%LOCALAPPDATA%\mission-control-node\bin` on Windows or `~/.local/bin` on Linux/macOS), registers a hidden auto-start service on port `3790`, runs auto-detection (`setup`), and prints your one-click local & LAN/Tailscale connect URLs:
@@ -87,3 +98,5 @@ pnpm run test:node
 
 - **Sign in** triggers the provider's official local login CLI (e.g. `claude auth login`, `codex login`, `opencode auth login`) and streams any browser OAuth URL to the UI.
 - **Observatory Assistant** prompts use `--mcp-config` pointing back at `http://127.0.0.1:<port>/mcp` with the node's Bearer token so the agent can call `mc_observatory_*` tools directly (including `mc_observatory_discover`).
+- **Conversations** continue across turns: Claude resumes its own session by id, and the other CLIs receive the earlier turns as a transcript.
+- **Framing in chat:** `mc_observatory_frame` returns an `mc-frame` block that the app renders as the rig's field of view over DSS2 imagery; dragging and rotating it, then **Use this framing**, sends the chosen center and angle back as the next message.

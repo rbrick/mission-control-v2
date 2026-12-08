@@ -27,6 +27,10 @@
       "types": "./src/camera.ts",
       "import": "./src/camera.ts"
     },
+    "./framing": {
+      "types": "./src/framing.ts",
+      "import": "./src/framing.ts"
+    },
     "./client": {
       "types": "./src/client.ts",
       "import": "./src/client.ts"

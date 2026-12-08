@@ -66,6 +66,25 @@ pub fn node_mcp_tools() -> Value {
             }
         },
         {
+            "name": "mc_observatory_frame",
+            "description": "Let the user frame a target: returns a block to put in your reply verbatim, which the app shows as the rig's field of view over sky imagery to drag and rotate. Offer it before loading a sequence when the user wants to set the framing, then end your turn; their reply gives the center and position angle to use. Coordinates are looked up from `target` when omitted.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["target"],
+                "properties": {
+                    "target": { "type": "string", "description": "The target's name." },
+                    "raDeg": { "type": "number", "minimum": 0, "maximum": 360 },
+                    "decDeg": { "type": "number", "minimum": -90, "maximum": 90 },
+                    "positionAngleDeg": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 360,
+                        "description": "A suggested starting angle. Default 0."
+                    }
+                }
+            }
+        },
+        {
             "name": "mc_observatory_plan",
             "description": "Plan a night on one target from the rig's site: resolve target coordinates, compute darkness and altitude window, Moon separation, and exposure counts.",
             "inputSchema": {
@@ -310,6 +329,42 @@ async fn call_node_tool(
                 .await
                 .map_err(|e| e.detail().to_string())?;
             serde_json::to_value(res).map_err(|e| e.to_string())
+        }
+        "mc_observatory_frame" => {
+            let target_name = args
+                .get("target")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "`target` is required.".to_string())?;
+            let given = (
+                args.get("raDeg").and_then(|v| v.as_f64()),
+                args.get("decDeg").and_then(|v| v.as_f64()),
+            );
+            let (ra_deg, dec_deg) = match given {
+                (Some(ra), Some(dec)) => (ra, dec),
+                _ => {
+                    let resolved = rig.target(target_name).await?;
+                    (resolved.ra_deg, resolved.dec_deg)
+                }
+            };
+            Target {
+                name: target_name.to_string(),
+                ra_deg,
+                dec_deg,
+            }
+            .validate()?;
+            let position_angle_deg = args
+                .get("positionAngleDeg")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            let payload = json!({
+                "target": target_name,
+                "raDeg": ra_deg,
+                "decDeg": dec_deg,
+                "positionAngleDeg": position_angle_deg,
+            });
+            Ok(json!({ "block": format!("```mc-frame\n{payload}\n```") }))
         }
         "mc_observatory_plan" => {
             let target_name = args

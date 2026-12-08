@@ -21,6 +21,11 @@ function MissionControlShell() {
   const { theme } = useUniwind();
   const { hydrated, connection, disconnect } = useNode();
   const [tab, setTab] = React.useState<MainTab>("observatory");
+  const [agentDraft, setAgentDraft] = React.useState<{ text: string; nonce: number }>();
+  const askAgent = (text: string) => {
+    setAgentDraft((prev) => ({ text, nonce: (prev?.nonce ?? 0) + 1 }));
+    setTab("agents");
+  };
 
   React.useEffect(() => {
     Uniwind.setTheme("dark");
@@ -84,13 +89,13 @@ function MissionControlShell() {
                 <DashboardView onOpenProviders={() => setTab("providers")} />
               </TabsContent>
               <TabsContent value="targets">
-                <TargetsAndSequencesView />
+                <TargetsAndSequencesView onAskAgent={askAgent} />
               </TabsContent>
               <TabsContent value="providers">
                 <ProvidersSettingsView />
               </TabsContent>
               <TabsContent value="agents">
-                <AgentsView />
+                <AgentsView draft={agentDraft} />
               </TabsContent>
             </Tabs>
           )}

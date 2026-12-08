@@ -1,0 +1,127 @@
+import type { RigConfig } from "@mission-control/protocol/settings";
+import * as React from "react";
+import { View } from "react-native";
+
+import { Button } from "../../components/ui/button";
+import { Input } from "../../components/ui/input";
+import { Label } from "../../components/ui/label";
+import { Switch } from "../../components/ui/switch";
+import { Text } from "../../components/ui/text";
+
+function Field({
+  label,
+  value,
+  onChange,
+}: {
+  readonly label: string;
+  readonly value: string;
+  readonly onChange: (next: string) => void;
+}) {
+  return (
+    <View className="min-w-32 flex-1 gap-1">
+      <Label>{label}</Label>
+      <Input value={value} onChangeText={onChange} autoCapitalize="none" />
+    </View>
+  );
+}
+
+const parsePort = (raw: string) => {
+  const port = Number(raw.trim());
+  return Number.isInteger(port) && port >= 1 && port <= 65_535 ? port : null;
+};
+
+/** Edits a configured rig in place; the id stays fixed because sequences and clients refer to it. */
+export function RigEditForm({
+  rig,
+  isDefault,
+  busy,
+  onSave,
+  onCancel,
+}: {
+  readonly rig: RigConfig;
+  readonly isDefault: boolean;
+  readonly busy: boolean;
+  readonly onSave: (rig: RigConfig, makeDefault: boolean) => void;
+  readonly onCancel: () => void;
+}) {
+  const [name, setName] = React.useState(rig.name);
+  const [host, setHost] = React.useState(rig.provider === "ascom" ? "" : rig.host);
+  const [port, setPort] = React.useState(rig.provider === "ascom" ? "" : String(rig.port));
+  const [baseUrl, setBaseUrl] = React.useState(rig.provider === "ascom" ? rig.baseUrl : "");
+  const [profileId, setProfileId] = React.useState(rig.provider === "nina" ? rig.profileId : "");
+  const [executablePath, setExecutablePath] = React.useState(
+    rig.provider === "nina" ? rig.executablePath : "",
+  );
+  const [autoStart, setAutoStart] = React.useState(rig.provider === "nina" ? rig.autoStart : false);
+  const [makeDefault, setMakeDefault] = React.useState(isDefault);
+  const [error, setError] = React.useState<string | null>(null);
+
+  const save = () => {
+    const trimmedName = name.trim();
+    if (!trimmedName) return setError("Enter a name.");
+    if (rig.provider === "ascom") {
+      if (!/^https?:\/\//.test(baseUrl.trim())) return setError("Enter an http:// Alpaca URL.");
+      return onSave({ ...rig, name: trimmedName, baseUrl: baseUrl.trim() }, makeDefault);
+    }
+    const nextPort = parsePort(port);
+    if (!host.trim() || nextPort === null) return setError("Enter a host and a port from 1 to 65535.");
+    if (rig.provider === "indi") {
+      return onSave({ ...rig, name: trimmedName, host: host.trim(), port: nextPort }, makeDefault);
+    }
+    onSave(
+      {
+        ...rig,
+        name: trimmedName,
+        host: host.trim(),
+        port: nextPort,
+        profileId: profileId.trim(),
+        executablePath: executablePath.trim(),
+        autoStart,
+      },
+      makeDefault,
+    );
+  };
+
+  return (
+    <View className="gap-3 rounded-lg border border-border bg-muted/20 p-3">
+      <View className="flex-row flex-wrap gap-2">
+        <Field label="Name" value={name} onChange={setName} />
+        {rig.provider === "ascom" ? (
+          <Field label="Alpaca URL" value={baseUrl} onChange={setBaseUrl} />
+        ) : (
+          <>
+            <Field label="Host" value={host} onChange={setHost} />
+            <Field label="Port" value={port} onChange={setPort} />
+          </>
+        )}
+      </View>
+      {rig.provider === "nina" ? (
+        <View className="flex-row flex-wrap gap-2">
+          <Field label="Profile id" value={profileId} onChange={setProfileId} />
+          <Field label="NINA.exe path" value={executablePath} onChange={setExecutablePath} />
+        </View>
+      ) : null}
+      <View className="flex-row flex-wrap gap-x-5 gap-y-2">
+        {rig.provider === "nina" ? (
+          <View className="flex-row items-center gap-2">
+            <Switch checked={autoStart} onCheckedChange={setAutoStart} />
+            <Text className="text-sm">Start NINA when needed</Text>
+          </View>
+        ) : null}
+        <View className="flex-row items-center gap-2">
+          <Switch checked={makeDefault} disabled={isDefault} onCheckedChange={setMakeDefault} />
+          <Text className="text-sm">Default rig</Text>
+        </View>
+      </View>
+      {error ? <Text className="text-xs text-destructive">{error}</Text> : null}
+      <View className="flex-row justify-end gap-2">
+        <Button variant="ghost" size="sm" disabled={busy} onPress={onCancel}>
+          <Text>Cancel</Text>
+        </Button>
+        <Button size="sm" disabled={busy} onPress={save}>
+          <Text>Save</Text>
+        </Button>
+      </View>
+    </View>
+  );
+}

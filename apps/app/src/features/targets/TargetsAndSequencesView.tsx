@@ -1,9 +1,12 @@
+import { fieldOfView, framingPrompt, type Framing } from "@mission-control/protocol/framing";
+import type { ObservatorySequence } from "@mission-control/protocol/settings";
 import type {
+  ObservatoryTargetCandidate,
   ObservatoryTargetKind,
   ObservatoryTargetSort,
   ObservatoryTargets,
 } from "@mission-control/protocol/targets";
-import { Compass, Play, Search, Square } from "lucide-react-native";
+import { Compass, Pencil, Play, Plus, Search, Square, Trash2, X } from "lucide-react-native";
 import * as React from "react";
 import { View } from "react-native";
 
@@ -14,13 +17,29 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../..
 import { Input } from "../../components/ui/input";
 import { Text } from "../../components/ui/text";
 import { useNode } from "../../state/nodeContext";
+import { FramingView } from "../framing/FramingView";
+import { SequenceEditor } from "../sequences/SequenceEditor";
+import {
+  emptySequenceDraft,
+  sequenceToDraft,
+  upsertObservatorySequence,
+  type SequenceDraft,
+} from "../sequences/sequenceDraft";
+import { imageTargetPrompt, TargetGrid } from "./TargetGrid";
 
-const KIND_OPTIONS: ReadonlyArray<{ readonly value: ObservatoryTargetKind; readonly label: string }> = [
-  { value: "emission", label: "Emission" },
-  { value: "galaxy", label: "Galaxy" },
-  { value: "openCluster", label: "Cluster" },
-  { value: "planetary", label: "Planetary" },
-  { value: "snr", label: "SNR" },
+const KIND_GROUPS: ReadonlyArray<{
+  readonly key: string;
+  readonly label: string;
+  readonly kinds: ReadonlyArray<ObservatoryTargetKind>;
+}> = [
+  { key: "all", label: "All", kinds: [] },
+  { key: "emission", label: "Emission", kinds: ["emission", "nebula", "clusterNebula"] },
+  { key: "galaxy", label: "Galaxies", kinds: ["galaxy"] },
+  { key: "reflection", label: "Reflection", kinds: ["reflection"] },
+  { key: "dark", label: "Dark", kinds: ["dark"] },
+  { key: "planetary", label: "Planetary", kinds: ["planetary"] },
+  { key: "cluster", label: "Clusters", kinds: ["openCluster", "globularCluster"] },
+  { key: "snr", label: "Remnants", kinds: ["snr"] },
 ];
 
 const SORT_OPTIONS: ReadonlyArray<{ readonly value: ObservatoryTargetSort; readonly label: string }> = [
@@ -30,19 +49,37 @@ const SORT_OPTIONS: ReadonlyArray<{ readonly value: ObservatoryTargetSort; reado
   { value: "size", label: "Size" },
 ];
 
-export function TargetsAndSequencesView() {
-  const { client, activeRigId, status, config, refreshStatus } = useNode();
+interface EditorState {
+  readonly initial: SequenceDraft;
+  readonly editing?: ObservatorySequence | undefined;
+}
+
+const errorText = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
+
+export function TargetsAndSequencesView({
+  onAskAgent,
+}: {
+  readonly onAskAgent?: ((prompt: string) => void) | undefined;
+}) {
+  const { client, activeRigId, status, config, refreshStatus, refreshConfig } = useNode();
 
   const [query, setQuery] = React.useState("");
-  const [selectedKinds, setSelectedKinds] = React.useState<ReadonlyArray<ObservatoryTargetKind>>([]);
+  const [submittedQuery, setSubmittedQuery] = React.useState("");
+  const [kindGroup, setKindGroup] = React.useState("all");
   const [sort, setSort] = React.useState<ObservatoryTargetSort>("best");
   const [targetsData, setTargetsData] = React.useState<ObservatoryTargets | null>(null);
   const [targetsLoading, setTargetsLoading] = React.useState(false);
+  const [targetsError, setTargetsError] = React.useState<string | null>(null);
   const [actionMessage, setActionMessage] = React.useState<{
     readonly ok: boolean;
     readonly text: string;
   } | null>(null);
   const [busy, setBusy] = React.useState(false);
+  const [framing, setFraming] = React.useState<Framing | null>(null);
+  const [editor, setEditor] = React.useState<EditorState | null>(null);
+
+  const kinds = KIND_GROUPS.find((group) => group.key === kindGroup)?.kinds ?? [];
+  const kindsKey = kinds.join(",");
 
   const loadTargets = React.useCallback(async () => {
     if (!client) return;
@@ -50,8 +87,8 @@ export function TargetsAndSequencesView() {
     try {
       const res = await client.targets(
         {
-          query: query.trim() || undefined,
-          kinds: selectedKinds.length > 0 ? selectedKinds : undefined,
+          query: submittedQuery.trim() || undefined,
+          kinds: kindsKey ? (kindsKey.split(",") as ObservatoryTargetKind[]) : undefined,
           sort,
           minAltitudeDeg: 25,
           limit: 24,
@@ -59,78 +96,111 @@ export function TargetsAndSequencesView() {
         activeRigId,
       );
       setTargetsData(res);
+      setTargetsError(null);
     } catch (cause) {
-      setActionMessage({
-        ok: false,
-        text: cause instanceof Error ? cause.message : String(cause),
-      });
+      setTargetsData(null);
+      setTargetsError(errorText(cause));
     } finally {
       setTargetsLoading(false);
     }
-  }, [client, activeRigId, query, selectedKinds, sort]);
+  }, [client, activeRigId, submittedQuery, kindsKey, sort]);
 
   React.useEffect(() => {
     void loadTargets();
   }, [loadTargets]);
 
-  const slewToTarget = async (target: {
-    readonly id: string;
-    readonly name?: string | undefined;
-    readonly raDeg: number;
-    readonly decDeg: number;
-  }) => {
-    if (!client || busy) return;
-    setBusy(true);
-    setActionMessage(null);
-    try {
-      const displayName = target.name ? `${target.id} (${target.name})` : target.id;
-      const res = await client.mountCommand(
-        {
-          action: "slew",
-          target: { name: displayName, raDeg: target.raDeg, decDeg: target.decDeg },
-          center: false,
-        },
-        activeRigId,
-      );
-      setActionMessage({ ok: true, text: res.result || `Slewing to ${displayName}.` });
-      await refreshStatus();
-    } catch (cause) {
-      setActionMessage({
-        ok: false,
-        text: cause instanceof Error ? cause.message : String(cause),
-      });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const runSequenceCmd = async (
-    cmd: { readonly action: "load"; readonly name: string } | { readonly action: "start" | "stop" },
-    successText: string,
-  ) => {
-    if (!client || busy) return;
-    setBusy(true);
-    setActionMessage(null);
-    try {
-      const res = await client.sequenceCommand(cmd, activeRigId);
-      setActionMessage(
-        res.ok ? { ok: true, text: successText } : { ok: false, text: res.detail },
-      );
-      await refreshStatus();
-    } catch (cause) {
-      setActionMessage({
-        ok: false,
-        text: cause instanceof Error ? cause.message : String(cause),
-      });
-    } finally {
-      setBusy(false);
-    }
-  };
-
+  const online = status?.control.state === "online";
   const canSequence = Boolean(status?.capabilities?.sequencing);
-  const savedSequences = (config?.sequences ?? []).filter(
+  const fov = status?.optics ? fieldOfView(status.optics) : targetsData?.fov;
+  const allSequences = config?.sequences ?? [];
+  const savedSequences = allSequences.filter(
     (seq) => seq.rigId === undefined || activeRigId === undefined || seq.rigId === activeRigId,
   );
+
+  const run = async (action: () => Promise<string>) => {
+    if (!client || busy) return;
+    setBusy(true);
+    setActionMessage(null);
+    try {
+      setActionMessage({ ok: true, text: await action() });
+      await refreshStatus();
+    } catch (cause) {
+      setActionMessage({ ok: false, text: errorText(cause) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const slew = (target: { readonly name: string; readonly raDeg: number; readonly decDeg: number }, center: boolean) =>
+    run(async () => {
+      const res = await client!.mountCommand(
+        { action: "slew", target, center },
+        activeRigId,
+      );
+      return res.result || `Slewing to ${target.name}.`;
+    });
+
+  const sequenceCommand = (
+    cmd: { readonly action: "load"; readonly name: string } | { readonly action: "start" | "stop" },
+    successText: string,
+  ) =>
+    run(async () => {
+      const res = await client!.sequenceCommand(cmd, activeRigId);
+      if (!res.ok) throw new Error(res.detail);
+      return successText;
+    });
+
+  const frameTarget = (target: ObservatoryTargetCandidate) => {
+    setFraming({
+      targetName: target.name ? `${target.id} (${target.name})` : target.id,
+      raDeg: target.raDeg,
+      decDeg: target.decDeg,
+      positionAngleDeg: 0,
+    });
+    setEditor(null);
+  };
+
+  const openEditor = (sequence?: ObservatorySequence, from?: Framing) => {
+    const base = sequence
+      ? sequenceToDraft(sequence)
+      : emptySequenceDraft(status?.filters?.[0]);
+    const initial = from
+      ? {
+          ...base,
+          name: base.name || (from.targetName ?? ""),
+          targetName: from.targetName ?? base.targetName,
+          raDeg: from.raDeg.toFixed(5),
+          decDeg: from.decDeg.toFixed(5),
+          positionAngleDeg: String(Math.round(from.positionAngleDeg)),
+        }
+      : base;
+    setEditor({ initial, editing: sequence });
+    setFraming(null);
+  };
+
+  const saveSequence = async (parsed: ObservatorySequence, load: boolean) => {
+    if (!client) return;
+    const rigId = editor?.editing ? editor.editing.rigId : activeRigId;
+    const sequence = rigId ? { ...parsed, rigId } : parsed;
+    await client.patchConfig({
+      sequences: upsertObservatorySequence(allSequences, sequence, editor?.editing?.name),
+    });
+    if (load) await client.loadSequence(sequence, { rigId: activeRigId, save: false });
+    await refreshConfig();
+    setEditor(null);
+    setActionMessage({
+      ok: true,
+      text: load ? `Saved and loaded ${sequence.name}.` : `Saved ${sequence.name}.`,
+    });
+    if (load) await refreshStatus();
+  };
+
+  const deleteSequence = (name: string) =>
+    run(async () => {
+      await client!.patchConfig({ sequences: allSequences.filter((seq) => seq.name !== name) });
+      await refreshConfig();
+      return `Deleted ${name}.`;
+    });
 
   return (
     <View className="gap-4">
@@ -140,25 +210,98 @@ export function TargetsAndSequencesView() {
         </Alert>
       ) : null}
 
-      {canSequence || savedSequences.length > 0 ? (
+      {editor ? (
+        <SequenceEditor
+          // A new key resets the editor's draft when a different sequence is opened.
+          key={editor.editing?.name ?? `new-${editor.initial.raDeg}`}
+          initial={editor.initial}
+          editingName={editor.editing?.name}
+          existingNames={allSequences.map((seq) => seq.name)}
+          filters={status?.filters ?? []}
+          canLoad={canSequence && online}
+          onSave={saveSequence}
+          onCancel={() => setEditor(null)}
+        />
+      ) : null}
+
+      {framing ? (
         <Card>
-          <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 pb-3">
-            <View>
-              <CardTitle>Sequences</CardTitle>
+          <CardHeader className="flex-row items-center justify-between gap-2 pb-3">
+            <View className="flex-1">
+              <CardTitle>{`Frame ${framing.targetName ?? "target"}`}</CardTitle>
               <CardDescription>
-                {status?.sequence?.loadedName
-                  ? `Loaded: ${status.sequence.loadedName}`
-                  : canSequence
-                    ? "Load and run saved imaging sequences"
-                    : "Sequencing requires a sequencer-capable provider such as NINA"}
+                Drag the sensor outline to move the center and rotate it to set the angle.
               </CardDescription>
             </View>
+            <Button variant="ghost" size="icon" onPress={() => setFraming(null)}>
+              <X size={14} color="#a1a1aa" />
+            </Button>
+          </CardHeader>
+          <CardContent className="gap-3">
+            <FramingView value={framing} onChange={setFraming} />
+            <View className="flex-row flex-wrap gap-2">
+              <Button
+                disabled={busy || !online}
+                onPress={() =>
+                  void slew(
+                    {
+                      name: framing.targetName ?? "Framed target",
+                      raDeg: framing.raDeg,
+                      decDeg: framing.decDeg,
+                    },
+                    true,
+                  )
+                }
+              >
+                <Text>Slew & center here</Text>
+              </Button>
+              <Button variant="outline" onPress={() => openEditor(undefined, framing)}>
+                <Plus size={13} color="#a1a1aa" />
+                <Text>New sequence</Text>
+              </Button>
+              {onAskAgent ? (
+                <Button
+                  variant="ghost"
+                  onPress={() =>
+                    onAskAgent(
+                      `${framingPrompt(
+                        framing,
+                        fov ? `${fov.widthDeg.toFixed(2)}° × ${fov.heightDeg.toFixed(2)}°` : undefined,
+                      )} Plan tonight's imaging with this framing.`,
+                    )
+                  }
+                >
+                  <Text>Ask agent to plan</Text>
+                </Button>
+              ) : null}
+            </View>
+          </CardContent>
+        </Card>
+      ) : null}
+
+      <Card>
+        <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 pb-3">
+          <View className="flex-1">
+            <CardTitle>Sequences</CardTitle>
+            <CardDescription>
+              {status?.sequence?.loadedName
+                ? `Loaded: ${status.sequence.loadedName}${status.sequence.running ? " · running" : ""}`
+                : canSequence
+                  ? "Create, load, and run imaging sequences"
+                  : "Sequences are saved here; running them needs a sequencer such as NINA"}
+            </CardDescription>
+          </View>
+          <View className="flex-row flex-wrap gap-2">
+            <Button variant="outline" size="sm" onPress={() => openEditor()}>
+              <Plus size={13} color="#a1a1aa" />
+              <Text>New</Text>
+            </Button>
             {canSequence ? (
-              <View className="flex-row gap-2">
+              <>
                 <Button
                   size="sm"
-                  disabled={busy || status?.control.state !== "online" || status?.sequence?.running}
-                  onPress={() => void runSequenceCmd({ action: "start" }, "Sequence started.")}
+                  disabled={busy || !online || status?.sequence?.running}
+                  onPress={() => void sequenceCommand({ action: "start" }, "Sequence started.")}
                 >
                   <Play size={13} color="#18181b" />
                   <Text>Start</Text>
@@ -166,61 +309,73 @@ export function TargetsAndSequencesView() {
                 <Button
                   variant="destructive"
                   size="sm"
-                  disabled={busy || status?.control.state !== "online" || !status?.sequence?.running}
-                  onPress={() => void runSequenceCmd({ action: "stop" }, "Sequence stopped.")}
+                  disabled={busy || !online || !status?.sequence?.running}
+                  onPress={() => void sequenceCommand({ action: "stop" }, "Sequence stopped.")}
                 >
                   <Square size={13} color="#fafafa" />
                   <Text>Stop</Text>
                 </Button>
-              </View>
+              </>
             ) : null}
-          </CardHeader>
-          <CardContent className="gap-2">
-            {savedSequences.length === 0 ? (
-              <Text className="text-xs text-muted-foreground">
-                No saved sequences on this node yet. Agents connected via MCP or NINA API calls can
-                save sequences here.
-              </Text>
-            ) : (
-              savedSequences.map((seq) => {
-                const isLoaded = status?.sequence?.loadedName === seq.name;
-                return (
-                  <View
-                    key={seq.name}
-                    className="flex-row items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 p-3"
-                  >
-                    <View className="min-w-0 flex-1">
-                      <Text className="text-sm font-medium" numberOfLines={1}>
-                        {seq.name}
-                      </Text>
-                      <Text className="text-xs text-muted-foreground" numberOfLines={1}>
-                        {`${seq.target.name} · ${seq.exposures
-                          .map((e) => `${e.filter ?? ""} ${e.count}x${e.exposureSec}s`.trim())
-                          .join(" · ")}`}
-                      </Text>
-                    </View>
+          </View>
+        </CardHeader>
+        <CardContent className="gap-2">
+          {savedSequences.length === 0 ? (
+            <Text className="text-xs text-muted-foreground">
+              No saved sequences yet. Frame a target below or press New.
+            </Text>
+          ) : (
+            savedSequences.map((seq) => {
+              const isLoaded = status?.sequence?.loadedName === seq.name;
+              return (
+                <View
+                  key={seq.name}
+                  className="flex-row flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 p-3"
+                >
+                  <View className="min-w-40 flex-1">
+                    <Text className="text-sm font-medium" numberOfLines={1}>
+                      {seq.name}
+                    </Text>
+                    <Text className="text-xs text-muted-foreground" numberOfLines={1}>
+                      {`${seq.target.name} · ${seq.exposures
+                        .map((e) => `${e.filter ?? ""} ${e.count}×${e.exposureSec}s`.trim())
+                        .join(" · ")}`}
+                    </Text>
+                  </View>
+                  <View className="flex-row gap-1">
+                    <Button variant="ghost" size="icon" onPress={() => openEditor(seq)}>
+                      <Pencil size={13} color="#a1a1aa" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      disabled={busy || isLoaded}
+                      onPress={() => void deleteSequence(seq.name)}
+                    >
+                      <Trash2 size={13} color="#a1a1aa" />
+                    </Button>
                     {canSequence ? (
                       <Button
                         variant={isLoaded ? "default" : "outline"}
                         size="sm"
-                        disabled={busy || status?.control.state !== "online"}
+                        disabled={busy || !online}
                         onPress={() =>
-                          void runSequenceCmd(
-                            { action: "load", name: seq.name },
-                            `Loaded ${seq.name}.`,
-                          )
+                          void run(async () => {
+                            await client!.loadSequence(seq, { rigId: activeRigId, save: false });
+                            return `Loaded ${seq.name}.`;
+                          })
                         }
                       >
                         <Text>{isLoaded ? "Loaded" : "Load"}</Text>
                       </Button>
                     ) : null}
                   </View>
-                );
-              })
-            )}
-          </CardContent>
-        </Card>
-      ) : null}
+                </View>
+              );
+            })
+          )}
+        </CardContent>
+      </Card>
 
       <Card>
         <CardHeader className="pb-3">
@@ -236,7 +391,9 @@ export function TargetsAndSequencesView() {
             ) : null}
           </View>
           <CardDescription>
-            Deep-sky targets visible above 25° from your active rig&apos;s site and FOV.
+            {fov
+              ? `Previews at your field of ${fov.widthDeg.toFixed(2)}° × ${fov.heightDeg.toFixed(2)}°, above 25°.`
+              : "Deep-sky targets above 25° from your rig's site."}
           </CardDescription>
         </CardHeader>
         <CardContent className="gap-3">
@@ -246,35 +403,34 @@ export function TargetsAndSequencesView() {
               <Input
                 value={query}
                 onChangeText={setQuery}
+                onSubmitEditing={() => setSubmittedQuery(query)}
                 placeholder="Search catalog (M42, NGC 7000, Orion...)"
                 className="flex-1"
               />
             </View>
-            <Button variant="outline" size="sm" disabled={targetsLoading} onPress={() => void loadTargets()}>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={targetsLoading}
+              onPress={() =>
+                query === submittedQuery ? void loadTargets() : setSubmittedQuery(query)
+              }
+            >
               <Text>{targetsLoading ? "Loading..." : "Search"}</Text>
             </Button>
           </View>
 
           <View className="flex-row flex-wrap items-center gap-1.5">
-            {KIND_OPTIONS.map((opt) => {
-              const selected = selectedKinds.includes(opt.value);
-              return (
-                <Button
-                  key={opt.value}
-                  variant={selected ? "default" : "outline"}
-                  size="sm"
-                  onPress={() =>
-                    setSelectedKinds((prev) =>
-                      prev.includes(opt.value)
-                        ? prev.filter((item) => item !== opt.value)
-                        : [...prev, opt.value],
-                    )
-                  }
-                >
-                  <Text>{opt.label}</Text>
-                </Button>
-              );
-            })}
+            {KIND_GROUPS.map((group) => (
+              <Button
+                key={group.key}
+                variant={kindGroup === group.key ? "default" : "outline"}
+                size="sm"
+                onPress={() => setKindGroup(group.key)}
+              >
+                <Text>{group.label}</Text>
+              </Button>
+            ))}
             <View className="ml-auto flex-row gap-1.5">
               {SORT_OPTIONS.map((opt) => (
                 <Button
@@ -289,44 +445,31 @@ export function TargetsAndSequencesView() {
             </View>
           </View>
 
-          {targetsData?.problem ? (
+          {targetsError || targetsData?.problem ? (
             <Alert variant="warning">
-              <AlertDescription>{targetsData.problem}</AlertDescription>
+              <AlertDescription>{targetsError ?? targetsData?.problem}</AlertDescription>
             </Alert>
           ) : targetsData && targetsData.targets.length === 0 ? (
             <Text className="text-xs text-muted-foreground">No matching targets found.</Text>
           ) : (
-            <View className="gap-2">
-              {(targetsData?.targets ?? []).map((target) => (
-                <View
-                  key={target.id}
-                  className="flex-row items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 p-3"
-                >
-                  <View className="min-w-0 flex-1">
-                    <View className="flex-row items-center gap-2">
-                      <Text className="text-sm font-semibold">
-                        {target.name ? `${target.id} · ${target.name}` : target.id}
-                      </Text>
-                      <Badge variant="outline">
-                        <Text>{target.kind}</Text>
-                      </Badge>
-                    </View>
-                    <Text className="mt-0.5 text-xs text-muted-foreground">
-                      {`Alt ${target.altitudeDeg.toFixed(0)}° · ${Math.round(target.minutesUp)}m up · Moon ${Math.round(target.moonSeparationDeg)}° · ${target.majorArcmin.toFixed(0)}'`}
-                      {target.fill !== undefined ? ` · ${(target.fill * 100).toFixed(0)}% frame` : ""}
-                    </Text>
-                  </View>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={busy || status?.control.state !== "online"}
-                    onPress={() => void slewToTarget(target)}
-                  >
-                    <Text>Slew</Text>
-                  </Button>
-                </View>
-              ))}
-            </View>
+            <TargetGrid
+              targets={targetsData?.targets ?? []}
+              fov={fov}
+              busy={busy}
+              canSlew={online}
+              onFrame={frameTarget}
+              onImage={onAskAgent ? (target) => onAskAgent(imageTargetPrompt(target)) : undefined}
+              onSlew={(target) =>
+                void slew(
+                  {
+                    name: target.name ? `${target.id} (${target.name})` : target.id,
+                    raDeg: target.raDeg,
+                    decDeg: target.decDeg,
+                  },
+                  false,
+                )
+              }
+            />
           )}
         </CardContent>
       </Card>

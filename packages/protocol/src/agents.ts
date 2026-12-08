@@ -37,10 +37,20 @@ export const AgentLoginSession = Schema.Struct({
 });
 export type AgentLoginSession = typeof AgentLoginSession.Type;
 
+export const AgentChatTurn = Schema.Struct({
+  role: Schema.Literals(["user", "assistant"]),
+  text: Schema.String,
+});
+export type AgentChatTurn = typeof AgentChatTurn.Type;
+
 export const AgentPromptRequest = Schema.Struct({
   provider: AgentProviderKind,
   prompt: Schema.Trim.check(Schema.isMinLength(1)),
   rigId: Schema.optionalKey(Schema.String),
+  /** The provider's conversation id from an earlier reply, to continue that conversation. */
+  sessionId: Schema.optionalKey(Schema.String),
+  /** Earlier turns, for providers whose CLI cannot resume a conversation by id. */
+  history: Schema.optionalKey(Schema.Array(AgentChatTurn)),
 });
 export type AgentPromptRequest = typeof AgentPromptRequest.Type;
 
@@ -48,5 +58,6 @@ export const AgentPromptResponse = Schema.Struct({
   provider: AgentProviderKind,
   reply: Schema.String,
   durationMs: Schema.Number,
+  sessionId: Schema.optionalKey(Schema.String),
 });
 export type AgentPromptResponse = typeof AgentPromptResponse.Type;
