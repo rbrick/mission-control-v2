@@ -61,3 +61,49 @@ export const AgentPromptResponse = Schema.Struct({
   sessionId: Schema.optionalKey(Schema.String),
 });
 export type AgentPromptResponse = typeof AgentPromptResponse.Type;
+
+/** One line of `POST /api/agents/prompt/stream` (NDJSON). */
+export const AgentStreamEvent = Schema.Union([
+  /** Reply text as it is written; text before a tool call may be superseded by `done`. */
+  Schema.Struct({ type: Schema.Literal("text"), text: Schema.String }),
+  Schema.Struct({ type: Schema.Literal("tool"), name: Schema.String }),
+  Schema.Struct({
+    type: Schema.Literal("done"),
+    reply: Schema.String,
+    sessionId: Schema.optionalKey(Schema.String),
+    durationMs: Schema.Number,
+  }),
+  Schema.Struct({ type: Schema.Literal("error"), message: Schema.String }),
+]);
+export type AgentStreamEvent = typeof AgentStreamEvent.Type;
+
+/**
+ * Splits NDJSON text into complete events, returning the unfinished tail to prepend to the next
+ * chunk. Lines that aren't JSON objects are skipped.
+ */
+export const parseAgentStreamChunk = (
+  buffered: string,
+): { readonly events: AgentStreamEvent[]; readonly rest: string } => {
+  const lines = buffered.split("\n");
+  const rest = lines.pop() ?? "";
+  const events: AgentStreamEvent[] = [];
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    try {
+      const value: unknown = JSON.parse(line);
+      if (typeof value === "object" && value !== null && "type" in value) {
+        events.push(value as AgentStreamEvent);
+      }
+    } catch {
+      // A partial or foreign line; the stream keeps going.
+    }
+  }
+  return { events, rest };
+};
+
+/** Short label for a tool call, e.g. "mcp__mission-control__mc_observatory_status" -> "observatory status". */
+export const agentToolLabel = (name: string) =>
+  name
+    .replace(/^mcp__[^_]+(?:-[^_]+)*__/, "")
+    .replace(/^mc_/, "")
+    .replace(/_/g, " ");

@@ -1,9 +1,11 @@
-import type {
-  AgentLoginSession,
-  AgentPromptRequest,
-  AgentPromptResponse,
-  AgentProviderKind,
-  AgentProviderStatus,
+import {
+  parseAgentStreamChunk,
+  type AgentLoginSession,
+  type AgentPromptRequest,
+  type AgentPromptResponse,
+  type AgentProviderKind,
+  type AgentProviderStatus,
+  type AgentStreamEvent,
 } from "./agents.ts";
 import { observatoryCameraStreamUrl } from "./camera.ts";
 import type {
@@ -135,6 +137,12 @@ export interface MissionControlClient {
     provider: AgentProviderKind,
   ) => Promise<{ readonly ok: boolean; readonly detail?: string }>;
   readonly promptAgent: (request: AgentPromptRequest) => Promise<AgentPromptResponse>;
+  /** Runs a turn, calling `onEvent` as text and tool use arrive; resolves after the last event. */
+  readonly streamAgentPrompt: (
+    request: AgentPromptRequest,
+    onEvent: (event: AgentStreamEvent) => void,
+    signal?: AbortSignal,
+  ) => Promise<void>;
   readonly cameraStreamUrl: (rigId?: string) => string;
 }
 
@@ -303,6 +311,48 @@ export function createMissionControlClient(
       requestJson("POST", "/api/agents/prompt", {
         body: request,
       }),
+    streamAgentPrompt: async (request, onEvent, signal) => {
+      const response = await fetchImpl(buildUrl("/api/agents/prompt/stream"), {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${options.token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(request),
+        ...(signal === undefined ? {} : { signal }),
+      });
+      if (!response.ok) {
+        const text = await response.text();
+        let detail = text || `Request failed with HTTP ${response.status}`;
+        let code = `http_${response.status}`;
+        try {
+          const parsed = JSON.parse(text) as Record<string, unknown>;
+          if (typeof parsed["detail"] === "string") detail = parsed["detail"];
+          if (typeof parsed["error"] === "string") code = parsed["error"];
+        } catch {
+          // Not JSON; keep the raw text.
+        }
+        throw new MissionControlClientError(response.status, code, detail);
+      }
+      const reader = response.body?.getReader();
+      if (!reader) {
+        // Without a readable body (some native fetches), events arrive together at the end.
+        for (const event of parseAgentStreamChunk(`${await response.text()}\n`).events) {
+          onEvent(event);
+        }
+        return;
+      }
+      const decoder = new TextDecoder();
+      let buffered = "";
+      for (;;) {
+        const { done, value } = await reader.read();
+        buffered += done ? decoder.decode() + "\n" : decoder.decode(value, { stream: true });
+        const parsed = parseAgentStreamChunk(buffered);
+        buffered = parsed.rest;
+        for (const event of parsed.events) onEvent(event);
+        if (done) return;
+      }
+    },
     cameraStreamUrl: (rigId) =>
       observatoryCameraStreamUrl({ baseUrl, token: options.token, rigId }),
   };

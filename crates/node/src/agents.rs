@@ -9,15 +9,135 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use chrono::Utc;
 use regex::Regex;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::Mutex;
+use tokio::sync::{mpsc, Mutex};
 use uuid::Uuid;
 
 use crate::types::{
     AgentChatRole, AgentChatTurn, AgentLoginSession, AgentLoginSessionState, AgentPromptRequest,
-    AgentPromptResponse, AgentProviderKind, AgentProviderStatus,
+    AgentPromptResponse, AgentProviderKind, AgentProviderStatus, AgentStreamEvent,
 };
+
+const PROMPT_TIMEOUT: Duration = Duration::from_secs(180);
+
+struct PromptInvocation {
+    provider: AgentProviderKind,
+    provider_name: &'static str,
+    exe: String,
+    args: Vec<String>,
+    /// Claude's per-turn MCP config, removed once the turn ends.
+    mcp_file: Option<PathBuf>,
+}
+
+enum RawOutput {
+    Line(String),
+    Stderr(String),
+    Exit(Option<i32>),
+}
+
+fn failure_detail(stderr: &str, stdout: &str, provider_name: &str) -> String {
+    [stderr.trim(), stdout.trim()]
+        .into_iter()
+        .find(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{provider_name} prompt failed"))
+}
+
+/// Turns a CLI's stdout lines into stream events. Claude speaks `stream-json`; other CLIs print
+/// their reply as plain text.
+struct StreamParser {
+    claude: bool,
+    text: String,
+    stderr: String,
+    reply: Option<String>,
+    session_id: Option<String>,
+    error: Option<String>,
+}
+
+impl StreamParser {
+    fn new(claude: bool) -> Self {
+        Self {
+            claude,
+            text: String::new(),
+            stderr: String::new(),
+            reply: None,
+            session_id: None,
+            error: None,
+        }
+    }
+
+    fn line(&mut self, line: &str) -> Vec<AgentStreamEvent> {
+        if !self.claude {
+            self.text.push_str(line);
+            self.text.push('\n');
+            return vec![AgentStreamEvent::Text { text: format!("{line}\n") }];
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            return Vec::new();
+        };
+        let str_at = |v: &serde_json::Value, path: &[&str]| {
+            path.iter()
+                .try_fold(v, |acc, key| acc.get(key))
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        };
+        match value.get("type").and_then(|t| t.as_str()) {
+            Some("stream_event") => {
+                let event = &value["event"];
+                match event.get("type").and_then(|t| t.as_str()) {
+                    Some("content_block_delta") => str_at(event, &["delta", "text"])
+                        .map(|text| vec![AgentStreamEvent::Text { text }])
+                        .unwrap_or_default(),
+                    Some("content_block_start")
+                        if str_at(event, &["content_block", "type"]).as_deref() == Some("tool_use") =>
+                    {
+                        str_at(event, &["content_block", "name"])
+                            .map(|name| vec![AgentStreamEvent::Tool { name }])
+                            .unwrap_or_default()
+                    }
+                    _ => Vec::new(),
+                }
+            }
+            Some("result") => {
+                self.session_id = str_at(&value, &["session_id"]);
+                let result = str_at(&value, &["result"]).unwrap_or_default();
+                if value.get("is_error").and_then(|v| v.as_bool()) == Some(true) {
+                    self.error = Some(if result.is_empty() { "Claude reported an error.".into() } else { result });
+                } else {
+                    self.reply = Some(result);
+                }
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn stderr(&mut self, chunk: &str) {
+        self.stderr.push_str(chunk);
+        if self.stderr.len() > 8192 {
+            let cut = self.stderr.len() - 8192;
+            let cut = (cut..self.stderr.len()).find(|i| self.stderr.is_char_boundary(*i)).unwrap_or(0);
+            self.stderr.drain(..cut);
+        }
+    }
+
+    fn finish(self, code: Option<i32>, provider_name: &str, elapsed: Duration) -> AgentStreamEvent {
+        if let Some(message) = self.error {
+            return AgentStreamEvent::Error { message };
+        }
+        if code != Some(0) && self.reply.is_none() {
+            return AgentStreamEvent::Error {
+                message: failure_detail(&self.stderr, &self.text, provider_name),
+            };
+        }
+        AgentStreamEvent::Done {
+            reply: self.reply.unwrap_or_else(|| self.text.trim().to_string()),
+            session_id: self.session_id,
+            duration_ms: elapsed.as_millis() as u64,
+        }
+    }
+}
 
 /// Most recent turns only, so a long chat cannot outgrow the command line.
 const TRANSCRIPT_MAX_CHARS: usize = 12_000;
@@ -75,6 +195,16 @@ pub trait AgentExecutor: Send + Sync {
         on_output: Arc<dyn Fn(String) + Send + Sync>,
         on_exit: Arc<dyn Fn(Option<i32>) + Send + Sync>,
     ) -> Box<dyn AgentProcessHandle>;
+    /// Like `spawn_command`, but stdout arrives whole line by line, stderr separately, and
+    /// `on_exit` only after every stdout line has been delivered.
+    fn spawn_streaming(
+        &self,
+        executable: &str,
+        args: &[&str],
+        on_stdout_line: Arc<dyn Fn(String) + Send + Sync>,
+        on_stderr: Arc<dyn Fn(String) + Send + Sync>,
+        on_exit: Arc<dyn Fn(Option<i32>) + Send + Sync>,
+    ) -> Box<dyn AgentProcessHandle>;
 }
 
 struct TokioProcessHandle {
@@ -83,7 +213,8 @@ struct TokioProcessHandle {
 
 impl AgentProcessHandle for TokioProcessHandle {
     fn kill(&self) {
-        self.cancel.notify_waiters();
+        // A stored permit still stops a process whose task has not started waiting yet.
+        self.cancel.notify_one();
     }
 }
 
@@ -258,6 +389,75 @@ impl AgentExecutor for DefaultAgentExecutor {
                 }
                 res = child.wait() => res.ok().and_then(|s| s.code()),
             };
+            on_exit(status);
+        });
+
+        Box::new(TokioProcessHandle { cancel })
+    }
+
+    fn spawn_streaming(
+        &self,
+        executable: &str,
+        args: &[&str],
+        on_stdout_line: Arc<dyn Fn(String) + Send + Sync>,
+        on_stderr: Arc<dyn Fn(String) + Send + Sync>,
+        on_exit: Arc<dyn Fn(Option<i32>) + Send + Sync>,
+    ) -> Box<dyn AgentProcessHandle> {
+        let exe = executable.to_string();
+        let arg_vec: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+        let env = self.env.clone();
+        let cancel = Arc::new(tokio::sync::Notify::new());
+        let cancel_task = Arc::clone(&cancel);
+
+        tokio::spawn(async move {
+            let mut cmd = Command::new(&exe);
+            cmd.args(&arg_vec)
+                .envs(&env)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+            #[cfg(windows)]
+            cmd.creation_flags(0x08000000);
+
+            let mut child = match cmd.spawn() {
+                Ok(child) => child,
+                Err(err) => {
+                    on_stderr(err.to_string());
+                    on_exit(None);
+                    return;
+                }
+            };
+            let stdout_task = child.stdout.take().map(|stdout| {
+                tokio::spawn(async move {
+                    let mut lines = BufReader::new(stdout).lines();
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        on_stdout_line(line);
+                    }
+                })
+            });
+            if let Some(mut stderr) = child.stderr.take() {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    while let Ok(n) = stderr.read(&mut buf).await {
+                        if n == 0 {
+                            break;
+                        }
+                        on_stderr(String::from_utf8_lossy(&buf[..n]).to_string());
+                    }
+                });
+            }
+
+            let status = tokio::select! {
+                _ = cancel_task.notified() => {
+                    let _ = child.kill().await;
+                    None
+                }
+                res = child.wait() => res.ok().and_then(|s| s.code()),
+            };
+            if let Some(task) = stdout_task {
+                let _ = task.await;
+            }
             on_exit(status);
         });
 
@@ -720,7 +920,12 @@ impl AgentService {
         }
     }
 
-    pub async fn prompt(&self, request: AgentPromptRequest) -> Result<AgentPromptResponse, String> {
+    /// Writes the MCP config (Claude) and builds the CLI invocation for one turn.
+    async fn prepare_prompt(
+        &self,
+        request: &AgentPromptRequest,
+        stream: bool,
+    ) -> Result<PromptInvocation, String> {
         let prompt_text = request.prompt.trim();
         if prompt_text.is_empty() {
             return Err("Prompt must not be empty.".into());
@@ -735,7 +940,6 @@ impl AgentService {
             .await
             .ok_or_else(|| format!("{} CLI is not installed on this machine.", def.name))?;
 
-        let started = Instant::now();
         let rig_ctx = request
             .rig_id
             .as_deref()
@@ -744,76 +948,102 @@ impl AgentService {
             .map(|id| format!("Target rig id: {id}. "))
             .unwrap_or_default();
         let system_prompt = format!(
-            "You are an observatory operations assistant for Mission Control. {rig_ctx}Use the mission-control MCP tools to inspect rig status, catalog targets, sequences, config, and equipment safely. Never slew or start an imaging sequence if the safety monitor reports unsafe conditions. When the user should choose or adjust how a target is framed, call mc_observatory_frame and put the fenced block it returns in your reply."
+            "You are an observatory operations assistant for Mission Control. {rig_ctx}Use the mission-control MCP tools to inspect rig status, catalog targets, sequences, config, and equipment safely. Never slew or start an imaging sequence if the safety monitor reports unsafe conditions. When you suggest targets from mc_observatory_targets, put the fenced block it returns in your reply so the user sees them as cards. When the user should choose or adjust how a target is framed, call mc_observatory_frame and put the fenced block it returns in your reply."
         );
-        let session_id = request
+
+        if def.id != AgentProviderKind::Claude {
+            let combined = format!(
+                "{system_prompt}\n\n{}User request: {prompt_text}",
+                transcript(&request.history)
+            );
+            let verb = match def.id {
+                AgentProviderKind::Codex => "exec",
+                AgentProviderKind::Opencode => "run",
+                _ => "-p",
+            };
+            return Ok(PromptInvocation {
+                provider: def.id,
+                provider_name: def.name,
+                exe,
+                args: vec![verb.to_string(), combined],
+                mcp_file: None,
+            });
+        }
+
+        let token = (self.get_token)().await?;
+        let server_url = (self.get_server_url)().trim_end_matches('/').to_string();
+        let mcp_file = self.base_dir.join(format!(".mcp-{}.json", Uuid::new_v4()));
+        tokio::fs::create_dir_all(&self.base_dir)
+            .await
+            .map_err(|e| e.to_string())?;
+        let mcp_payload = serde_json::json!({
+            "mcpServers": {
+                "mission-control": {
+                    "type": "http",
+                    "url": format!("{server_url}/mcp"),
+                    "headers": { "Authorization": format!("Bearer {token}") }
+                }
+            }
+        });
+        let mcp_json = serde_json::to_string_pretty(&mcp_payload).map_err(|e| e.to_string())?;
+        tokio::fs::write(&mcp_file, mcp_json)
+            .await
+            .map_err(|e| e.to_string())?;
+
+        let mut args: Vec<String> = vec!["-p".into(), prompt_text.into(), "--output-format".into()];
+        if stream {
+            // Partial messages carry text deltas and tool starts as they happen.
+            args.extend(["stream-json", "--verbose", "--include-partial-messages"].map(String::from));
+        } else {
+            args.push("json".into());
+        }
+        args.extend(
+            [
+                "--mcp-config".to_string(),
+                mcp_file.to_string_lossy().to_string(),
+                "--strict-mcp-config".into(),
+                "--allowedTools".into(),
+                "mcp__mission-control__*".into(),
+                "--system-prompt".into(),
+                system_prompt,
+            ],
+        );
+        if let Some(id) = request
             .session_id
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty());
+            .filter(|s| !s.is_empty())
+        {
+            args.extend(["--resume".to_string(), id.to_string()]);
+        }
+        Ok(PromptInvocation {
+            provider: def.id,
+            provider_name: def.name,
+            exe,
+            args,
+            mcp_file: Some(mcp_file),
+        })
+    }
 
-        if def.id == AgentProviderKind::Claude {
-            let token = (self.get_token)().await?;
-            let server_url = (self.get_server_url)().trim_end_matches('/').to_string();
-            let mcp_file = self
-                .base_dir
-                .join(format!(".mcp-{}.json", Uuid::new_v4()));
-            tokio::fs::create_dir_all(&self.base_dir)
-                .await
-                .map_err(|e| e.to_string())?;
-            let mcp_payload = serde_json::json!({
-                "mcpServers": {
-                    "mission-control": {
-                        "type": "http",
-                        "url": format!("{server_url}/mcp"),
-                        "headers": {
-                            "Authorization": format!("Bearer {token}")
-                        }
-                    }
-                }
-            });
-            let mcp_json = serde_json::to_string_pretty(&mcp_payload).map_err(|e| e.to_string())?;
-            tokio::fs::write(&mcp_file, mcp_json)
-                .await
-                .map_err(|e| e.to_string())?;
-
-            let mcp_str = mcp_file.to_string_lossy().to_string();
-            let mut args = vec![
-                "-p",
-                prompt_text,
-                "--output-format",
-                "json",
-                "--mcp-config",
-                &mcp_str,
-                "--strict-mcp-config",
-                "--allowedTools",
-                "mcp__mission-control__*",
-                "--system-prompt",
-                &system_prompt,
-            ];
-            if let Some(id) = session_id {
-                args.extend(["--resume", id]);
-            }
-            let result = self
-                .executor
-                .run_command(&exe, &args, Duration::from_secs(180))
-                .await;
-            let _ = tokio::fs::remove_file(&mcp_file).await;
-
-            if result.exit_code != 0 {
-                let err = if !result.stderr.trim().is_empty() {
-                    result.stderr.trim().to_string()
-                } else if !result.stdout.trim().is_empty() {
-                    result.stdout.trim().to_string()
-                } else {
-                    "Claude prompt failed".to_string()
-                };
-                return Err(err);
-            }
-            let mut reply = result.stdout.trim().to_string();
-            let mut next_session = None;
+    pub async fn prompt(&self, request: AgentPromptRequest) -> Result<AgentPromptResponse, String> {
+        let started = Instant::now();
+        let inv = self.prepare_prompt(&request, false).await?;
+        let arg_refs: Vec<&str> = inv.args.iter().map(String::as_str).collect();
+        let result = self
+            .executor
+            .run_command(&inv.exe, &arg_refs, PROMPT_TIMEOUT)
+            .await;
+        if let Some(file) = &inv.mcp_file {
+            let _ = tokio::fs::remove_file(file).await;
+        }
+        if result.exit_code != 0 {
+            return Err(failure_detail(&result.stderr, &result.stdout, inv.provider_name));
+        }
+        let mut reply = result.stdout.trim().to_string();
+        let mut session_id = None;
+        if inv.provider == AgentProviderKind::Claude {
             if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&reply) {
-                next_session = parsed
+                session_id = parsed
                     .get("session_id")
                     .and_then(|v| v.as_str())
                     .map(str::to_string);
@@ -821,43 +1051,89 @@ impl AgentService {
                     reply = r.to_string();
                 }
             }
-            return Ok(AgentPromptResponse {
-                provider: def.id,
-                reply,
-                duration_ms: started.elapsed().as_millis() as u64,
-                session_id: next_session,
-            });
-        }
-
-        let combined = format!(
-            "{system_prompt}\n\n{}User request: {prompt_text}",
-            transcript(&request.history)
-        );
-        let args = match def.id {
-            AgentProviderKind::Codex => ["exec", &combined],
-            AgentProviderKind::Opencode => ["run", &combined],
-            _ => ["-p", &combined],
-        };
-        let result = self
-            .executor
-            .run_command(&exe, &args, Duration::from_secs(180))
-            .await;
-        if result.exit_code != 0 {
-            let err = if !result.stderr.trim().is_empty() {
-                result.stderr.trim().to_string()
-            } else if !result.stdout.trim().is_empty() {
-                result.stdout.trim().to_string()
-            } else {
-                format!("{} prompt failed", def.name)
-            };
-            return Err(err);
         }
         Ok(AgentPromptResponse {
-            provider: def.id,
-            reply: result.stdout.trim().to_string(),
+            provider: inv.provider,
+            reply,
             duration_ms: started.elapsed().as_millis() as u64,
-            session_id: None,
+            session_id,
         })
+    }
+
+    /// Runs one turn and reports text, tool use, and the final reply as they happen. Dropping the
+    /// receiver (the client went away) stops the CLI.
+    pub async fn prompt_stream(
+        &self,
+        request: AgentPromptRequest,
+    ) -> Result<mpsc::Receiver<AgentStreamEvent>, String> {
+        let started = Instant::now();
+        let inv = self.prepare_prompt(&request, true).await?;
+        let (raw_tx, mut raw_rx) = mpsc::unbounded_channel::<RawOutput>();
+        let (out_tx, err_tx, exit_tx) = (raw_tx.clone(), raw_tx.clone(), raw_tx);
+        let arg_refs: Vec<&str> = inv.args.iter().map(String::as_str).collect();
+        let handle = self.executor.spawn_streaming(
+            &inv.exe,
+            &arg_refs,
+            Arc::new(move |line| {
+                let _ = out_tx.send(RawOutput::Line(line));
+            }),
+            Arc::new(move |chunk| {
+                let _ = err_tx.send(RawOutput::Stderr(chunk));
+            }),
+            Arc::new(move |code| {
+                let _ = exit_tx.send(RawOutput::Exit(code));
+            }),
+        );
+
+        let (tx, rx) = mpsc::channel(64);
+        tokio::spawn(async move {
+            let mut parser = StreamParser::new(inv.provider == AgentProviderKind::Claude);
+            let deadline = tokio::time::sleep(PROMPT_TIMEOUT);
+            tokio::pin!(deadline);
+            loop {
+                tokio::select! {
+                    _ = &mut deadline => {
+                        handle.kill();
+                        let _ = tx.send(AgentStreamEvent::Error { message: "The agent took too long and was stopped.".into() }).await;
+                        break;
+                    }
+                    _ = tx.closed() => {
+                        handle.kill();
+                        break;
+                    }
+                    raw = raw_rx.recv() => match raw {
+                        Some(RawOutput::Line(line)) => {
+                            let mut gone = false;
+                            for event in parser.line(&line) {
+                                if tx.send(event).await.is_err() {
+                                    gone = true;
+                                    break;
+                                }
+                            }
+                            if gone {
+                                handle.kill();
+                                break;
+                            }
+                        }
+                        Some(RawOutput::Stderr(chunk)) => parser.stderr(&chunk),
+                        Some(RawOutput::Exit(code)) => {
+                            let event = parser.finish(code, inv.provider_name, started.elapsed());
+                            let _ = tx.send(event).await;
+                            break;
+                        }
+                        None => {
+                            let event = parser.finish(None, inv.provider_name, started.elapsed());
+                            let _ = tx.send(event).await;
+                            break;
+                        }
+                    }
+                }
+            }
+            if let Some(file) = &inv.mcp_file {
+                let _ = tokio::fs::remove_file(file).await;
+            }
+        });
+        Ok(rx)
     }
 
     pub async fn dispose(&self) {
@@ -892,5 +1168,38 @@ mod transcript_tests {
             "Conversation so far:\nUser: Frame M42\nAssistant: Here is the framing.\n\n"
         );
         assert_eq!(transcript(&[]), "");
+    }
+}
+
+#[cfg(test)]
+mod stream_parser_tests {
+    use super::*;
+
+    #[test]
+    fn claude_errors_and_plain_text_providers() {
+        let mut claude = StreamParser::new(true);
+        assert!(claude.line("not json").is_empty());
+        claude.line(r#"{"type":"result","is_error":true,"result":"Usage limit reached"}"#);
+        assert_eq!(
+            claude.finish(Some(1), "Claude Code", Duration::ZERO),
+            AgentStreamEvent::Error { message: "Usage limit reached".into() }
+        );
+
+        let mut codex = StreamParser::new(false);
+        assert_eq!(
+            codex.line("M42 is up."),
+            vec![AgentStreamEvent::Text { text: "M42 is up.\n".into() }]
+        );
+        assert!(matches!(
+            codex.finish(Some(0), "OpenAI Codex", Duration::ZERO),
+            AgentStreamEvent::Done { ref reply, session_id: None, .. } if reply == "M42 is up."
+        ));
+
+        let mut failed = StreamParser::new(false);
+        failed.stderr("not logged in");
+        assert_eq!(
+            failed.finish(Some(2), "OpenAI Codex", Duration::ZERO),
+            AgentStreamEvent::Error { message: "not logged in".into() }
+        );
     }
 }

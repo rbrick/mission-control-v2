@@ -333,6 +333,29 @@ impl AgentExecutor for MockExecutor {
         });
         Box::new(MockProcessHandle)
     }
+
+    fn spawn_streaming(
+        &self,
+        _executable: &str,
+        args: &[&str],
+        on_stdout_line: Arc<dyn Fn(String) + Send + Sync>,
+        _on_stderr: Arc<dyn Fn(String) + Send + Sync>,
+        on_exit: Arc<dyn Fn(Option<i32>) + Send + Sync>,
+    ) -> Box<dyn AgentProcessHandle> {
+        assert!(args.contains(&"stream-json"), "streaming asks Claude for stream-json");
+        let lines = [
+            json!({ "type": "system", "subtype": "init" }),
+            json!({ "type": "stream_event", "event": { "type": "content_block_delta", "delta": { "type": "text_delta", "text": "Checking " } } }),
+            json!({ "type": "stream_event", "event": { "type": "content_block_start", "content_block": { "type": "tool_use", "name": "mcp__mission-control__mc_observatory_status" } } }),
+            json!({ "type": "stream_event", "event": { "type": "content_block_delta", "delta": { "type": "text_delta", "text": "M42 is at 48 deg." } } }),
+            json!({ "type": "result", "subtype": "success", "result": "M42 is at 48 deg.", "session_id": "sess-1" }),
+        ];
+        for line in lines {
+            on_stdout_line(line.to_string());
+        }
+        on_exit(Some(0));
+        Box::new(MockProcessHandle)
+    }
 }
 
 #[tokio::test]
@@ -639,6 +662,37 @@ async fn serves_multi_provider_mcp_agents_static_web_and_ws_auth() {
         .unwrap()
         .contains("safety monitor"));
 
+    // 5a. Targets come with a block the app renders as cards
+    let targets_tool: Value = client
+        .post(format!("{}/mcp", started.url))
+        .header("authorization", &auth_header)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "mc_observatory_targets",
+                "arguments": { "rig": "ascom-1", "limit": 3 }
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let targets_payload: Value =
+        serde_json::from_str(targets_tool["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let targets_block = targets_payload["block"].as_str().unwrap();
+    let block_json: Value = serde_json::from_str(
+        targets_block
+            .strip_prefix("```mc-targets\n")
+            .and_then(|b| b.strip_suffix("\n```"))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(block_json["targets"], targets_payload["targets"]);
+
     // 5b. Framing block for the app to render as a draggable field of view
     let frame: Value = client
         .post(format!("{}/mcp", started.url))
@@ -750,6 +804,34 @@ async fn serves_multi_provider_mcp_agents_static_web_and_ws_auth() {
         .await
         .unwrap();
     assert!(prompt_res["reply"].as_str().unwrap().contains("48 deg"));
+
+    let stream_res = client
+        .post(format!("{}/api/agents/prompt/stream", started.url))
+        .header("authorization", &auth_header)
+        .json(&json!({ "provider": "claude", "prompt": "How high is M42?" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        stream_res.headers()["content-type"].to_str().unwrap(),
+        "application/x-ndjson"
+    );
+    let events: Vec<Value> = stream_res
+        .text()
+        .await
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        events,
+        vec![
+            json!({ "type": "text", "text": "Checking " }),
+            json!({ "type": "tool", "name": "mcp__mission-control__mc_observatory_status" }),
+            json!({ "type": "text", "text": "M42 is at 48 deg." }),
+            json!({ "type": "done", "reply": "M42 is at 48 deg.", "sessionId": "sess-1", "durationMs": events[3]["durationMs"] }),
+        ]
+    );
 
     // 7. WebSocket camera rejects unauthenticated connections with 401
     let ws_err = tokio_tungstenite::connect_async(format!(

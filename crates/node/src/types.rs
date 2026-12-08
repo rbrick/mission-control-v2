@@ -1224,6 +1224,23 @@ pub struct AgentPromptResponse {
     pub session_id: Option<String>,
 }
 
+/// One line of a streamed agent turn (NDJSON).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum AgentStreamEvent {
+    /// Reply text as it is written; text before a tool call may be superseded by `done`.
+    Text { text: String },
+    Tool { name: String },
+    Done {
+        reply: String,
+        #[serde(rename = "sessionId", default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+        #[serde(rename = "durationMs")]
+        duration_ms: u64,
+    },
+    Error { message: String },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NodeHealthResponse {

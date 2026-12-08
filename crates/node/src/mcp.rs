@@ -52,7 +52,7 @@ pub fn node_mcp_tools() -> Value {
         },
         {
             "name": "mc_observatory_targets",
-            "description": "List catalog deep-sky targets visible tonight above minAltitudeDeg from the rig's site and FOV.",
+            "description": "List catalog deep-sky targets visible tonight above minAltitudeDeg from the rig's site and FOV. The result's `block` shows them in the app as cards with sky previews and Frame / Slew actions: put it in your reply verbatim when suggesting targets (keep limit small, e.g. 6).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -328,7 +328,10 @@ async fn call_node_tool(
                 )
                 .await
                 .map_err(|e| e.detail().to_string())?;
-            serde_json::to_value(res).map_err(|e| e.to_string())
+            let block_payload = json!({ "fov": res.fov, "targets": res.targets });
+            let mut value = serde_json::to_value(res).map_err(|e| e.to_string())?;
+            value["block"] = json!(format!("```mc-targets\n{block_payload}\n```"));
+            Ok(value)
         }
         "mc_observatory_frame" => {
             let target_name = args

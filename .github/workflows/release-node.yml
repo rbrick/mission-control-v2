@@ -208,8 +208,75 @@ jobs:
           path: |
             dist-release/mission-control-node-${{ matrix.slug }}*
 
+  build-android:
+    needs: prepare-and-web
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Stamp app version
+        env:
+          VERSION: ${{ needs.prepare-and-web.outputs.version }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const file = "apps/app/app.json";
+            const app = JSON.parse(fs.readFileSync(file, "utf8"));
+            app.expo.version = process.env.VERSION;
+            app.expo.android.versionCode = Number(process.env.GITHUB_RUN_NUMBER);
+            fs.writeFileSync(file, JSON.stringify(app, null, 2));
+          '
+
+      - name: Generate native Android project
+        working-directory: apps/app
+        env:
+          EXPO_NO_TYPESCRIPT_SETUP: "1"
+          CI: "1"
+        run: pnpm exec expo prebuild --platform android --no-install --clean
+
+      # Release builds sign with the template's debug key: installable by sideloading, not for Play.
+      - name: Build release APK (arm64)
+        working-directory: apps/app/android
+        run: ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon
+
+      - name: Collect APK
+        run: |
+          mkdir -p dist-release
+          cp apps/app/android/app/build/outputs/apk/release/app-release.apk \
+            dist-release/mission-control-android-arm64.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: dist-release/mission-control-android-arm64.apk
+
   publish-release:
-    needs: [prepare-and-web, build-node]
+    needs: [prepare-and-web, build-node, build-android]
+    # The Android APK is a bonus: a failed mobile build must not hold back the node release.
+    if: ${{ !cancelled() && needs.build-node.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -247,6 +314,9 @@ jobs:
           ### Linux & macOS
           - **\`mission-control-node-linux-x64.tar.gz\`** / **\`mission-control-node-linux-arm64.tar.gz\`** / **\`mission-control-node-macos-arm64.tar.gz\`** — Standalone native binaries with zero runtime dependencies.
           - Verify downloads against **\`SHA256SUMS.txt\`**.
+
+          ### Mobile
+          - **\`mission-control-android-arm64.apk\`** — Android app to sideload (allow installs from unknown sources), then connect it with your node's pairing link.
           EOF
 
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then

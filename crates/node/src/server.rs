@@ -780,6 +780,37 @@ async fn agents_prompt_handler(State(state): State<AppState>, body: Bytes) -> Re
     }
 }
 
+/// One JSON event per line, so clients can render the reply while the agent works.
+async fn agents_prompt_stream_handler(State(state): State<AppState>, body: Bytes) -> Response {
+    let agents = match require_agents(&state) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    let req: AgentPromptRequest = match parse_json_body(&body) {
+        Ok(p) => p,
+        Err(resp) => return resp,
+    };
+    let rx = match agents.prompt_stream(req).await {
+        Ok(rx) => rx,
+        Err(detail) => return json_error(StatusCode::BAD_REQUEST, "invalid_request", detail),
+    };
+    let lines = futures_util::stream::unfold(rx, |mut rx| async move {
+        let event = rx.recv().await?;
+        let mut line = serde_json::to_vec(&event).unwrap_or_default();
+        line.push(b'\n');
+        Some((Ok::<_, std::convert::Infallible>(Bytes::from(line)), rx))
+    });
+    (
+        [
+            (header::CONTENT_TYPE, "application/x-ndjson"),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::HeaderName::from_static("x-accel-buffering"), "no"),
+        ],
+        Body::from_stream(lines),
+    )
+        .into_response()
+}
+
 async fn mcp_handler(State(state): State<AppState>, body: Bytes) -> Response {
     let payload = match parse_json_value_or_empty(&body) {
         Ok(v) => v,
@@ -916,6 +947,7 @@ pub async fn start_node_http_server(opts: ServerOptions) -> Result<StartedNodeSe
         )
         .route("/api/agents/logout", post(agents_logout_handler))
         .route("/api/agents/prompt", post(agents_prompt_handler))
+        .route("/api/agents/prompt/stream", post(agents_prompt_stream_handler))
         .route("/mcp", post(mcp_handler))
         .route(OBSERVATORY_CAMERA_STREAM_PATH, get(camera_ws_handler))
         .layer(middleware::from_fn_with_state(

@@ -5,6 +5,7 @@ import {
 } from "@mission-control/protocol/client";
 import type { ObservatoryStatus } from "@mission-control/protocol/observatory";
 import type { ObservatorySettings } from "@mission-control/protocol/settings";
+import { fetch as expoFetch } from "expo/fetch";
 import * as React from "react";
 import { Platform } from "react-native";
 
@@ -38,6 +39,10 @@ const NodeContext = React.createContext<NodeContextValue | null>(null);
 
 const STATUS_POLL_MS = 5_000;
 
+/** React Native's built-in fetch buffers whole responses; Expo's streams them, so agent replies appear as they're written. */
+const streamingFetch =
+  Platform.OS === "web" ? undefined : (expoFetch as unknown as typeof globalThis.fetch);
+
 export function NodeProvider({ children }: { readonly children: React.ReactNode }) {
   const [hydrated, setHydrated] = React.useState(false);
   const [connection, setConnection] = React.useState<SavedNodeConnection | null>(null);
@@ -53,7 +58,11 @@ export function NodeProvider({ children }: { readonly children: React.ReactNode 
   const client = React.useMemo(
     () =>
       connection
-        ? createMissionControlClient({ baseUrl: connection.baseUrl, token: connection.token })
+        ? createMissionControlClient({
+            baseUrl: connection.baseUrl,
+            token: connection.token,
+            fetch: streamingFetch,
+          })
         : null,
     [connection],
   );
