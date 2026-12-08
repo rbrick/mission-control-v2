@@ -33,6 +33,15 @@ const rigProperty = {
 
 export const NODE_MCP_TOOLS = [
   {
+    name: "mc_observatory_discover",
+    description:
+      "Discover local NINA, ASCOM Alpaca, and INDI servers/installations and report setup warnings.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+    },
+  },
+  {
     name: "mc_observatory_status",
     description:
       "Read a rig's status (NINA, ASCOM Alpaca, or INDI): connected devices, mount, camera, filter wheel, focuser, safety monitor, site, pier camera, and capabilities.",
@@ -192,6 +201,9 @@ async function callNodeTool(
   args: Record<string, unknown>,
 ): Promise<unknown> {
   switch (name) {
+    case "mc_observatory_discover": {
+      return rig.discover();
+    }
     case "mc_observatory_camera_server": {
       const action = decodeCameraAction(args["action"]);
       return rig.cameraServer(action);

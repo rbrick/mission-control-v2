@@ -14,10 +14,11 @@ import {
 import { Input } from "../../components/ui/input";
 import { Label } from "../../components/ui/label";
 import { Text } from "../../components/ui/text";
+import { parsePastedConnectString } from "../../lib/connectLink";
 import { useNode } from "../../state/nodeContext";
 
 export function ConnectCard() {
-  const { suggestedOriginUrl, connect } = useNode();
+  const { suggestedOriginUrl, autoConnectError, connect } = useNode();
   const [baseUrl, setBaseUrl] = React.useState(
     () => suggestedOriginUrl ?? "http://127.0.0.1:3790",
   );
@@ -30,6 +31,30 @@ export function ConnectCard() {
       setBaseUrl(suggestedOriginUrl);
     }
   }, [suggestedOriginUrl]);
+
+  const handleBaseUrlChange = (text: string) => {
+    const parsed = parsePastedConnectString(text);
+    if (parsed) {
+      setBaseUrl(parsed.baseUrl);
+      setToken(parsed.token);
+      setError(null);
+      return;
+    }
+    setBaseUrl(text);
+  };
+
+  const handleTokenChange = (text: string) => {
+    const parsed = parsePastedConnectString(text);
+    if (parsed) {
+      setBaseUrl(parsed.baseUrl);
+      setToken(parsed.token);
+      setError(null);
+      return;
+    }
+    setToken(text);
+  };
+
+  const displayedError = error ?? autoConnectError;
 
   const handleConnect = async () => {
     if (!baseUrl.trim() || !token.trim()) {
@@ -66,7 +91,7 @@ export function ConnectCard() {
             <Input
               aria-labelledby="node-url"
               value={baseUrl}
-              onChangeText={setBaseUrl}
+              onChangeText={handleBaseUrlChange}
               autoCapitalize="none"
               autoCorrect={false}
               placeholder="http://127.0.0.1:3790"
@@ -80,7 +105,7 @@ export function ConnectCard() {
                 aria-labelledby="node-token"
                 className="flex-1"
                 value={token}
-                onChangeText={setToken}
+                onChangeText={handleTokenChange}
                 secureTextEntry
                 autoCapitalize="none"
                 autoCorrect={false}
@@ -89,10 +114,10 @@ export function ConnectCard() {
             </View>
           </View>
 
-          {error ? (
+          {displayedError ? (
             <Alert variant="destructive">
               <AlertTitle>Connection failed</AlertTitle>
-              <AlertDescription>{error}</AlertDescription>
+              <AlertDescription>{displayedError}</AlertDescription>
             </Alert>
           ) : null}
 
@@ -104,9 +129,10 @@ export function ConnectCard() {
           <View className="rounded-lg border border-border bg-muted/50 p-3">
             <Text className="text-xs font-medium text-foreground">Quick start</Text>
             <Text className="mt-1 text-xs text-muted-foreground">
-              Run <Text className="font-mono text-xs">mission-control-node serve</Text> on your
-              observatory PC and copy the printed bearer token (or run{" "}
-              <Text className="font-mono text-xs">mission-control-node token</Text>).
+              Open the one-click <Text className="font-mono text-xs">#token=</Text> URL printed by{" "}
+              <Text className="font-mono text-xs">mission-control-node serve</Text> or{" "}
+              <Text className="font-mono text-xs">mission-control-node pair</Text> (or paste the
+              full connect link into either box above).
             </Text>
           </View>
         </CardContent>

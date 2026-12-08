@@ -7,6 +7,7 @@
     "build:node": "pnpm --filter @mission-control/node build",
     "build:web": "pnpm --filter @mission-control/app build:web",
     "build": "pnpm --filter @mission-control/node build && pnpm --filter @mission-control/app build:web",
+    "package:node": "node scripts/package-node.mjs",
     "dev:node": "pnpm --filter @mission-control/node dev",
     "dev:app": "pnpm --filter @mission-control/app start",
     "dev:web": "pnpm --filter @mission-control/app web",

@@ -1,9 +1,19 @@
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
+import type { ObservatoryDiscoveryReport } from "@mission-control/protocol/observatory";
+import type { RigConfig } from "@mission-control/protocol/settings";
+
 import { createAgentService } from "./agents.ts";
-import { defaultNodeDir, loadNodeConfig, rotateNodeToken } from "./config.ts";
+import {
+  configFilePath,
+  defaultNodeDir,
+  loadNodeConfig,
+  rotateNodeToken,
+} from "./config.ts";
+import { buildConnectUrls, discoverLocalObservatories } from "./discovery.ts";
 import { createRigService } from "./rigService.ts";
 import { startNodeHttpServer } from "./server.ts";
 
@@ -38,9 +48,96 @@ function stringFlag(flags: ReadonlyMap<string, string | boolean>, key: string): 
   return typeof val === "string" && val.trim() !== "" ? val.trim() : undefined;
 }
 
+function openUrlInBrowser(url: string): void {
+  try {
+    if (process.platform === "win32") {
+      const child = NodeChildProcess.spawn("cmd.exe", ["/c", "start", "", url], {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+        shell: false,
+      });
+      child.once("error", () => {});
+      child.unref();
+      return;
+    }
+    const cmd = process.platform === "darwin" ? "open" : "xdg-open";
+    const child = NodeChildProcess.spawn(cmd, [url], {
+      detached: true,
+      stdio: "ignore",
+      shell: false,
+    });
+    child.once("error", () => {});
+    child.unref();
+  } catch {
+    // Ignore errors when headless or no desktop browser is registered.
+  }
+}
+
+async function readExistingRigsReadOnly(baseDir: string): Promise<ReadonlyArray<RigConfig>> {
+  try {
+    const raw = await NodeFSP.readFile(configFilePath(baseDir), "utf8");
+    const parsed = JSON.parse(raw) as { observatory?: { rigs?: unknown } };
+    return Array.isArray(parsed.observatory?.rigs)
+      ? (parsed.observatory.rigs as RigConfig[])
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function formatRigSummary(rig: RigConfig): string {
+  switch (rig.provider) {
+    case "nina":
+      return `${rig.name} [NINA ${rig.host}:${rig.port}${rig.profileId ? `, profile ${rig.profileId}` : ""}]`;
+    case "ascom":
+      return `${rig.name} [ASCOM ${rig.baseUrl}]`;
+    case "indi":
+      return `${rig.name} [INDI ${rig.host}:${rig.port}]`;
+  }
+}
+
+function printDiscoveryHuman(report: ObservatoryDiscoveryReport): void {
+  console.log("Local observatory discovery:");
+  if (report.nina.executables.length > 0) {
+    console.log(`  NINA executable(s): ${report.nina.executables.join(", ")}`);
+    console.log(
+      `  NINA Advanced API plugin: ${report.nina.pluginInstalled ? "detected" : "not detected"}`,
+    );
+    if (report.nina.profiles.length > 0) {
+      console.log(
+        `  NINA profiles: ${report.nina.profiles.map((p) => `${p.name} (${p.id})`).join(", ")}`,
+      );
+    }
+  }
+  if (report.rigs.length === 0) {
+    console.log("  Discovered rigs: none");
+  } else {
+    console.log("  Discovered rigs:");
+    for (const item of report.rigs) {
+      const configuredTag = item.alreadyConfigured ? " [already configured]" : "";
+      console.log(
+        `    - ${item.rig.name} (${item.rig.provider.toUpperCase()}, ${item.status})${configuredTag}: ${item.detail}`,
+      );
+    }
+  }
+  for (const warning of report.warnings) {
+    console.log(`  Warning: ${warning}`);
+  }
+}
+
+function printConnectUrls(urls: ReturnType<typeof buildConnectUrls>, token: string): void {
+  console.log(`One-click Web App URL: ${urls.localUrl}`);
+  for (const remote of urls.remoteUrls) {
+    console.log(`${remote.label} Connect URL:   ${remote.url}`);
+  }
+  console.log(`Bearer token:          ${token}`);
+}
+
 async function resolveDefaultWebDir(): Promise<string | undefined> {
   const here = NodePath.dirname(NodeURL.fileURLToPath(import.meta.url));
   const candidates = [
+    NodePath.resolve(here, "../web"),
     NodePath.resolve(here, "../../app/dist"),
     NodePath.resolve(here, "../app/dist"),
   ];
@@ -63,12 +160,75 @@ async function main(): Promise<void> {
     console.log(
       [
         "Usage:",
-        "  mission-control-node serve [--port 3790] [--host 0.0.0.0] [--base-dir <dir>] [--web-dir <dir>]",
+        "  mission-control-node serve [--port 3790] [--host 0.0.0.0] [--base-dir <dir>] [--web-dir <dir>] [--no-auto-detect] [--open]",
+        "  mission-control-node setup [--force] [--json] [--port 3790] [--base-dir <dir>]",
+        "  mission-control-node discover [--json] [--base-dir <dir>]",
+        "  mission-control-node pair [--port 3790] [--host 0.0.0.0] [--open] [--base-dir <dir>]",
         "  mission-control-node token [--rotate] [--base-dir <dir>]",
         "  mission-control-node status [--url http://127.0.0.1:3790] [--base-dir <dir>]",
         "  mission-control-node agents [--base-dir <dir>]",
       ].join("\n"),
     );
+    return;
+  }
+
+  if (command === "discover") {
+    const existingRigs = await readExistingRigsReadOnly(baseDir);
+    const report = await discoverLocalObservatories({ existingRigs });
+    if (flags.get("json") === true) {
+      console.log(JSON.stringify(report, null, 2));
+    } else {
+      printDiscoveryHuman(report);
+    }
+    return;
+  }
+
+  if (command === "setup") {
+    const force = flags.get("force") === true;
+    const rawPort = stringFlag(flags, "port") ?? process.env["MISSION_CONTROL_PORT"] ?? "3790";
+    const port = Number(rawPort) || 3790;
+    const host = stringFlag(flags, "host") ?? process.env["MISSION_CONTROL_HOST"] ?? "0.0.0.0";
+    const rig = await createRigService({ baseDir });
+    try {
+      const result = await rig.autoSetup({ replace: force });
+      const config = await rig.getConfig();
+      const urls = buildConnectUrls({ port, host, token: config.token });
+      if (flags.get("json") === true) {
+        console.log(JSON.stringify({ ...result, urls }, null, 2));
+        return;
+      }
+      printDiscoveryHuman(result.discovery);
+      console.log("");
+      if (result.added.length > 0) {
+        console.log(`Added ${result.added.length} rig(s):`);
+        for (const addedRig of result.added) {
+          console.log(`  + ${formatRigSummary(addedRig)}`);
+        }
+      } else {
+        console.log(
+          `Configured rigs (${result.observatory.rigs.length}): ${
+            result.observatory.rigs.map(formatRigSummary).join("; ") || "none"
+          }`,
+        );
+      }
+      console.log("");
+      printConnectUrls(urls, config.token);
+    } finally {
+      await rig.dispose();
+    }
+    return;
+  }
+
+  if (command === "pair") {
+    const rawPort = stringFlag(flags, "port") ?? process.env["MISSION_CONTROL_PORT"] ?? "3790";
+    const port = Number(rawPort) || 3790;
+    const host = stringFlag(flags, "host") ?? process.env["MISSION_CONTROL_HOST"] ?? "0.0.0.0";
+    const config = await loadNodeConfig(baseDir);
+    const urls = buildConnectUrls({ port, host, token: config.token });
+    printConnectUrls(urls, config.token);
+    if (flags.get("open") === true) {
+      openUrlInBrowser(urls.localUrl);
+    }
     return;
   }
 
@@ -126,8 +286,21 @@ async function main(): Promise<void> {
   const explicitWebDir = stringFlag(flags, "web-dir") ?? process.env["MISSION_CONTROL_WEB_DIR"];
   const webDir = explicitWebDir ? NodePath.resolve(explicitWebDir) : await resolveDefaultWebDir();
 
-  const config = await loadNodeConfig(baseDir);
+  let config = await loadNodeConfig(baseDir);
   const rig = await createRigService({ baseDir });
+  let firstBootWarnings: string[] = [];
+  let firstBootAdded: RigConfig[] = [];
+  if (config.observatory.rigs.length === 0 && flags.get("no-auto-detect") !== true) {
+    try {
+      const auto = await rig.autoSetup();
+      firstBootAdded = [...auto.added];
+      firstBootWarnings = [...auto.discovery.warnings];
+      config = await rig.getConfig();
+    } catch {
+      // Never block server startup if local discovery throws unexpectedly.
+    }
+  }
+
   let serverUrl = `http://127.0.0.1:${port === 0 ? 3790 : port}`;
   const agents = createAgentService({
     baseDir,
@@ -136,12 +309,32 @@ async function main(): Promise<void> {
   });
   const started = await startNodeHttpServer({ rig, agents, port, host, webDir });
   serverUrl = started.url;
+  const urls = buildConnectUrls({ port: started.port, host, token: config.token });
 
   console.log(`Mission Control Node listening on ${started.url} (dir: ${baseDir})`);
   if (webDir) {
-    console.log(`Serving web app from: ${webDir}`);
+    console.log(`Serving web app from:  ${webDir}`);
   }
-  console.log(`Bearer token: ${config.token}`);
+  printConnectUrls(urls, config.token);
+  if (firstBootAdded.length > 0) {
+    console.log(
+      `Auto-configured rigs:  ${firstBootAdded.map(formatRigSummary).join("; ")}`,
+    );
+  } else if (config.observatory.rigs.length > 0) {
+    console.log(
+      `Configured rigs:       ${config.observatory.rigs.map(formatRigSummary).join("; ")}`,
+    );
+  } else {
+    console.log(
+      "Configured rigs:       none (open Web UI -> Providers or run 'mission-control-node setup')",
+    );
+  }
+  for (const warning of firstBootWarnings) {
+    console.log(`Warning: ${warning}`);
+  }
+  if (flags.get("open") === true) {
+    openUrlInBrowser(urls.localUrl);
+  }
 
   const shutdown = () => {
     void (async () => {

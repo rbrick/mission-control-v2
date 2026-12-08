@@ -7,8 +7,10 @@ import type {
 } from "./agents.ts";
 import { observatoryCameraStreamUrl } from "./camera.ts";
 import type {
+  ObservatoryAutoSetupResult,
   ObservatoryCameraServerAction,
   ObservatoryCameraServerStatus,
+  ObservatoryDiscoveryReport,
   ObservatoryEquipmentCommand,
   ObservatoryGuiding,
   ObservatoryImageResult,
@@ -91,6 +93,8 @@ export interface MissionControlClient {
     signal?: AbortSignal,
   ) => Promise<{ readonly profiles: ReadonlyArray<{ readonly id: string; readonly name: string }> }>;
   readonly detectNina: (signal?: AbortSignal) => Promise<{ readonly paths: ReadonlyArray<string> }>;
+  readonly discover: (signal?: AbortSignal) => Promise<ObservatoryDiscoveryReport>;
+  readonly autoSetup: (options?: { readonly replace?: boolean }) => Promise<ObservatoryAutoSetupResult>;
   readonly readSequence: (rigId?: string, signal?: AbortSignal) => Promise<{ readonly sequence: unknown }>;
   readonly sequenceCommand: (
     command: ObservatorySequenceCommand,
@@ -243,6 +247,11 @@ export function createMissionControlClient(
         signal,
       }),
     detectNina: (signal) => requestJson("GET", "/api/observatory/detect", { signal }),
+    discover: (signal) => requestJson("GET", "/api/observatory/discover", { signal }),
+    autoSetup: (opts) =>
+      requestJson("POST", "/api/observatory/auto-setup", {
+        body: { replace: opts?.replace === true },
+      }),
     readSequence: (rigId, signal) =>
       requestJson("GET", "/api/observatory/sequence-state", {
         params: { rig: rigId },

@@ -4,6 +4,7 @@ import * as Schema from "effect/Schema";
 import {
   decodeObservatoryCameraFrame,
   encodeObservatoryCameraFrame,
+  ObservatoryDiscoveryReport,
   ObservatoryEquipmentCommand,
   ObservatoryStatus,
 } from "./observatory.ts";
@@ -80,5 +81,62 @@ describe("observatory status multi-provider contract", () => {
     expect(decoded.provider).toBe("ascom");
     expect(decoded.rigs).toHaveLength(3);
     expect(decoded.capabilities?.sequencing).toBe(false);
+  });
+});
+
+describe("observatory discovery report contract", () => {
+  const decodeReport = Schema.decodeUnknownSync(ObservatoryDiscoveryReport);
+
+  it("decodes NINA online + installed rigs and warnings", () => {
+    const decoded = decodeReport({
+      rigs: [
+        {
+          rig: {
+            id: "nina-1888",
+            name: "RedCat 91",
+            provider: "nina",
+            host: "127.0.0.1",
+            port: 1888,
+            executablePath: "C:\\Program Files\\N.I.N.A. - Nighttime Imaging 'N' Astronomy\\NINA.exe",
+            profileId: "prof-1",
+            autoStart: true,
+          },
+          status: "online",
+          detail: "NINA 3.1.2.0 responding on port 1888",
+          alreadyConfigured: false,
+        },
+        {
+          rig: {
+            id: "nina",
+            name: "Widefield Rig",
+            provider: "nina",
+            host: "127.0.0.1",
+            port: 1889,
+            executablePath: "C:\\Program Files\\N.I.N.A. - Nighttime Imaging 'N' Astronomy\\NINA.exe",
+            profileId: "prof-2",
+            autoStart: true,
+          },
+          status: "installed",
+          detail: "Installed locally (not currently running)",
+          alreadyConfigured: true,
+        },
+      ],
+      nina: {
+        executables: ["C:\\Program Files\\N.I.N.A. - Nighttime Imaging 'N' Astronomy\\NINA.exe"],
+        profiles: [
+          { id: "prof-1", name: "RedCat 91" },
+          { id: "prof-2", name: "Widefield Rig" },
+        ],
+        pluginInstalled: false,
+        runningPorts: [1888],
+        configuredPorts: [1888, 1889],
+      },
+      warnings: ["Advanced API plugin not detected in Plugins folder."],
+    });
+    expect(decoded.rigs).toHaveLength(2);
+    expect(decoded.rigs[0]?.status).toBe("online");
+    expect(decoded.rigs[1]?.status).toBe("installed");
+    expect(decoded.nina.pluginInstalled).toBe(false);
+    expect(decoded.warnings).toHaveLength(1);
   });
 });

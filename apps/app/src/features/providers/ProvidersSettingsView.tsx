@@ -1,6 +1,9 @@
-import type { ObservatoryProviderKind } from "@mission-control/protocol/observatory";
+import type {
+  ObservatoryDiscoveryReport,
+  ObservatoryProviderKind,
+} from "@mission-control/protocol/observatory";
 import type { RigConfig } from "@mission-control/protocol/settings";
-import { Plus, Server, Trash2 } from "lucide-react-native";
+import { Plus, Search, Server, Trash2 } from "lucide-react-native";
 import * as React from "react";
 import { View } from "react-native";
 
@@ -24,7 +27,15 @@ export function ProvidersSettingsView() {
   const [ninaHost, setNinaHost] = React.useState("127.0.0.1");
   const [ninaPort, setNinaPort] = React.useState("1888");
   const [ninaExe, setNinaExe] = React.useState("");
+  const [ninaProfileId, setNinaProfileId] = React.useState("");
   const [ninaAutoStart, setNinaAutoStart] = React.useState(true);
+  const [ninaProfiles, setNinaProfiles] = React.useState<ReadonlyArray<{
+    readonly id: string;
+    readonly name: string;
+  }> | null>(null);
+  const [discoveryReport, setDiscoveryReport] = React.useState<ObservatoryDiscoveryReport | null>(
+    null,
+  );
   const [ascomUrl, setAscomUrl] = React.useState("http://127.0.0.1:11111");
   const [indiHost, setIndiHost] = React.useState("127.0.0.1");
   const [indiPort, setIndiPort] = React.useState("7624");
@@ -43,6 +54,45 @@ export function ProvidersSettingsView() {
   if (!client) return null;
 
   const rigs = config?.rigs ?? [];
+
+  const handleAutoSetup = async () => {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await client.autoSetup();
+      setDiscoveryReport(res.discovery);
+      await refreshConfig();
+      await refreshStatus();
+      setFeedback({
+        ok: true,
+        text:
+          res.added.length > 0
+            ? `Added ${res.added.length} detected rig(s): ${res.added.map((r) => r.name).join(", ")}.`
+            : res.discovery.rigs.length > 0
+              ? "All detected local rigs are already configured."
+              : "No local NINA, ASCOM Alpaca, or INDI servers or installations were found.",
+      });
+    } catch (cause) {
+      setFeedback({ ok: false, text: cause instanceof Error ? cause.message : String(cause) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleLoadProfiles = async () => {
+    setBusy(true);
+    try {
+      const res = await client.profiles();
+      setNinaProfiles(res.profiles);
+      if (res.profiles.length === 0) {
+        setFeedback({ ok: false, text: "No local NINA profile files found." });
+      }
+    } catch (cause) {
+      setFeedback({ ok: false, text: cause instanceof Error ? cause.message : String(cause) });
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleDetectNina = async () => {
     setBusy(true);
@@ -85,7 +135,7 @@ export function ProvidersSettingsView() {
         host: ninaHost.trim() || "127.0.0.1",
         port,
         executablePath: ninaExe.trim(),
-        profileId: "",
+        profileId: ninaProfileId.trim(),
         autoStart: ninaAutoStart,
       };
     } else if (newProvider === "ascom") {
@@ -123,6 +173,7 @@ export function ProvidersSettingsView() {
       });
       setNewId("");
       setNewName("");
+      setNinaProfileId("");
       await refreshConfig();
       await refreshStatus();
       setFeedback({ ok: true, text: `Added ${name} (${nextRig.provider.toUpperCase()}).` });
@@ -188,6 +239,62 @@ export function ProvidersSettingsView() {
           </CardDescription>
         </CardHeader>
         <CardContent className="gap-3">
+          <View className="rounded-lg border border-border bg-muted/30 p-3 gap-2">
+            <View className="flex-row flex-wrap items-center justify-between gap-2">
+              <View className="min-w-0 flex-1">
+                <Text className="text-sm font-semibold">Auto-Detect Local Rigs</Text>
+                <Text className="text-xs text-muted-foreground">
+                  Scan this host for NINA, ASCOM Alpaca, and INDI servers and add missing rigs automatically.
+                </Text>
+              </View>
+              <Button size="sm" disabled={busy} onPress={() => void handleAutoSetup()}>
+                <Search size={13} color="#18181b" />
+                <Text>Scan & Auto-Add</Text>
+              </Button>
+            </View>
+
+            {discoveryReport ? (
+              <View className="gap-2 pt-1">
+                {discoveryReport.nina.executables.length > 0 ? (
+                  <View className="flex-row flex-wrap items-center gap-2">
+                    <Text className="text-xs text-muted-foreground">NINA Advanced API:</Text>
+                    <Badge
+                      variant={discoveryReport.nina.pluginInstalled ? "success" : "warning"}
+                    >
+                      <Text>
+                        {discoveryReport.nina.pluginInstalled ? "Plugin Installed" : "Plugin Missing"}
+                      </Text>
+                    </Badge>
+                  </View>
+                ) : null}
+                {discoveryReport.warnings.map((warning) => (
+                  <Alert key={warning} variant="warning">
+                    <AlertDescription>{warning}</AlertDescription>
+                  </Alert>
+                ))}
+                {discoveryReport.rigs.map((item) => (
+                  <View
+                    key={`${item.rig.provider}-${item.rig.id}`}
+                    className="flex-row flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background/60 px-2.5 py-2"
+                  >
+                    <View className="min-w-0 flex-1">
+                      <Text className="text-xs font-medium">{item.rig.name}</Text>
+                      <Text className="text-xs text-muted-foreground">{item.detail}</Text>
+                    </View>
+                    <View className="flex-row items-center gap-1.5">
+                      <Badge variant={item.status === "online" ? "success" : "secondary"}>
+                        <Text>{item.status === "online" ? "Online" : "Installed"}</Text>
+                      </Badge>
+                      <Badge variant="outline">
+                        <Text>{item.alreadyConfigured ? "Configured" : "Added"}</Text>
+                      </Badge>
+                    </View>
+                  </View>
+                ))}
+              </View>
+            ) : null}
+          </View>
+
           {rigs.length === 0 ? (
             <Text className="text-xs text-muted-foreground">
               No observatory rigs configured yet. Add one below.
@@ -293,8 +400,36 @@ export function ProvidersSettingsView() {
                   <Button variant="outline" size="sm" disabled={busy} onPress={() => void handleDetectNina()}>
                     <Text>Detect</Text>
                   </Button>
+                  <Button variant="outline" size="sm" disabled={busy} onPress={() => void handleLoadProfiles()}>
+                    <Text>Load Profiles</Text>
+                  </Button>
                 </View>
               </View>
+              {ninaProfiles && ninaProfiles.length > 0 ? (
+                <View className="gap-1.5">
+                  <Label>Local NINA Profiles</Label>
+                  <View className="flex-row flex-wrap gap-2">
+                    {ninaProfiles.map((profile) => {
+                      const selected = ninaProfileId === profile.id;
+                      return (
+                        <Button
+                          key={profile.id}
+                          variant={selected ? "default" : "outline"}
+                          size="sm"
+                          onPress={() => {
+                            setNinaProfileId(profile.id);
+                            if (newName.trim() === "") {
+                              setNewName(profile.name);
+                            }
+                          }}
+                        >
+                          <Text>{profile.name}</Text>
+                        </Button>
+                      );
+                    })}
+                  </View>
+                </View>
+              ) : null}
               <View className="flex-row items-center justify-between">
                 <Label>Auto-start NINA when local</Label>
                 <Switch checked={ninaAutoStart} onCheckedChange={setNinaAutoStart} />

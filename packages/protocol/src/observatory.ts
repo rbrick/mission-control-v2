@@ -1,5 +1,7 @@
 import * as Schema from "effect/Schema";
 
+import { ObservatorySettings, RigConfig } from "./settings.ts";
+
 export const OBSERVATORY_CAMERA_STREAM_PATH = "/ws/observatory/camera";
 export const OBSERVATORY_CAMERA_TIMESCALE = 90_000;
 
@@ -280,6 +282,37 @@ export const ObservatoryEquipmentCommand = Schema.Union([
   }),
 ]);
 export type ObservatoryEquipmentCommand = typeof ObservatoryEquipmentCommand.Type;
+
+export const ObservatoryDiscoveredRig = Schema.Struct({
+  rig: RigConfig,
+  status: Schema.Literals(["online", "installed"]),
+  detail: Schema.String,
+  alreadyConfigured: Schema.Boolean,
+});
+export type ObservatoryDiscoveredRig = typeof ObservatoryDiscoveredRig.Type;
+
+export const ObservatoryNinaDetection = Schema.Struct({
+  executables: Schema.Array(Schema.String),
+  profiles: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
+  pluginInstalled: Schema.Boolean,
+  runningPorts: Schema.Array(Schema.Int),
+  configuredPorts: Schema.Array(Schema.Int),
+});
+export type ObservatoryNinaDetection = typeof ObservatoryNinaDetection.Type;
+
+export const ObservatoryDiscoveryReport = Schema.Struct({
+  rigs: Schema.Array(ObservatoryDiscoveredRig),
+  nina: ObservatoryNinaDetection,
+  warnings: Schema.Array(Schema.String),
+});
+export type ObservatoryDiscoveryReport = typeof ObservatoryDiscoveryReport.Type;
+
+export const ObservatoryAutoSetupResult = Schema.Struct({
+  observatory: ObservatorySettings,
+  added: Schema.Array(RigConfig),
+  discovery: ObservatoryDiscoveryReport,
+});
+export type ObservatoryAutoSetupResult = typeof ObservatoryAutoSetupResult.Type;
 
 export interface ObservatoryCameraFrame {
   readonly timestamp: number;

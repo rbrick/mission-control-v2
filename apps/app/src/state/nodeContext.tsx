@@ -8,6 +8,7 @@ import type { ObservatorySettings } from "@mission-control/protocol/settings";
 import * as React from "react";
 import { Platform } from "react-native";
 
+import { parseConnectHash } from "../lib/connectLink";
 import {
   loadNodeConnection,
   saveNodeConnection,
@@ -26,6 +27,7 @@ export interface NodeContextValue {
   readonly config: ObservatorySettings | null;
   readonly statusLoading: boolean;
   readonly statusError: string | null;
+  readonly autoConnectError: string | null;
   readonly connect: (connection: SavedNodeConnection) => Promise<void>;
   readonly disconnect: () => Promise<void>;
   readonly refreshStatus: () => Promise<void>;
@@ -46,6 +48,7 @@ export function NodeProvider({ children }: { readonly children: React.ReactNode 
   const [config, setConfig] = React.useState<ObservatorySettings | null>(null);
   const [statusLoading, setStatusLoading] = React.useState(false);
   const [statusError, setStatusError] = React.useState<string | null>(null);
+  const [autoConnectError, setAutoConnectError] = React.useState<string | null>(null);
 
   const client = React.useMemo(
     () =>
@@ -58,6 +61,44 @@ export function NodeProvider({ children }: { readonly children: React.ReactNode 
   React.useEffect(() => {
     let active = true;
     void (async () => {
+      let hashConnect: SavedNodeConnection | null = null;
+      if (Platform.OS === "web" && typeof globalThis.location !== "undefined") {
+        hashConnect = parseConnectHash(globalThis.location.hash, globalThis.location.origin);
+        if (hashConnect && typeof globalThis.history !== "undefined") {
+          globalThis.history.replaceState(
+            null,
+            "",
+            globalThis.location.pathname + globalThis.location.search,
+          );
+        }
+      }
+
+      if (hashConnect) {
+        try {
+          const testClient = createMissionControlClient(hashConnect);
+          const nextHealth = await testClient.health();
+          const nextConfig = await testClient.getConfig();
+          const nextStatus = await testClient.status(nextConfig.observatory.defaultRigId);
+          await saveNodeConnection(hashConnect);
+          if (!active) return;
+          setSuggestedOriginUrl(hashConnect.baseUrl);
+          setConnection(hashConnect);
+          setHealth(nextHealth);
+          setConfig(nextConfig.observatory);
+          setActiveRigId(nextStatus.rigId ?? nextConfig.observatory.defaultRigId);
+          setStatus(nextStatus);
+          setStatusError(null);
+          setAutoConnectError(null);
+          setHydrated(true);
+          return;
+        } catch (cause) {
+          if (active) {
+            setSuggestedOriginUrl(hashConnect.baseUrl);
+            setAutoConnectError(cause instanceof Error ? cause.message : String(cause));
+          }
+        }
+      }
+
       const saved = await loadNodeConnection();
       if (!active) return;
       if (saved) setConnection(saved);
@@ -154,6 +195,7 @@ export function NodeProvider({ children }: { readonly children: React.ReactNode 
     setActiveRigId(nextStatus.rigId ?? nextConfig.observatory.defaultRigId);
     setStatus(nextStatus);
     setStatusError(null);
+    setAutoConnectError(null);
   }, []);
 
   const disconnect = React.useCallback(async () => {
@@ -164,6 +206,7 @@ export function NodeProvider({ children }: { readonly children: React.ReactNode 
     setStatus(null);
     setActiveRigId(undefined);
     setStatusError(null);
+    setAutoConnectError(null);
   }, []);
 
   const value: NodeContextValue = {
@@ -178,6 +221,7 @@ export function NodeProvider({ children }: { readonly children: React.ReactNode 
     config,
     statusLoading,
     statusError,
+    autoConnectError,
     connect,
     disconnect,
     refreshStatus,

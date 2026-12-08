@@ -1,4 +1,4 @@
-import { Play, RefreshCw, ShieldAlert, ShieldCheck, Telescope } from "lucide-react-native";
+import { Play, RefreshCw, ShieldAlert, ShieldCheck, Sparkles, Telescope } from "lucide-react-native";
 import * as React from "react";
 import { ScrollView, useWindowDimensions, View } from "react-native";
 
@@ -27,6 +27,7 @@ export function DashboardView({
     status,
     statusLoading,
     statusError,
+    refreshConfig,
     refreshStatus,
   } = useNode();
 
@@ -36,6 +37,31 @@ export function DashboardView({
     readonly id: string;
     readonly name: string;
   }> | null>(null);
+  const [autoSetupBusy, setAutoSetupBusy] = React.useState(false);
+  const [autoSetupMessage, setAutoSetupMessage] = React.useState<string | null>(null);
+  const [autoSetupWarnings, setAutoSetupWarnings] = React.useState<ReadonlyArray<string>>([]);
+
+  const handleAutoDetect = async () => {
+    if (!client || autoSetupBusy) return;
+    setAutoSetupBusy(true);
+    setAutoSetupMessage(null);
+    setAutoSetupWarnings([]);
+    try {
+      const res = await client.autoSetup();
+      setAutoSetupWarnings(res.discovery.warnings);
+      await refreshConfig();
+      await refreshStatus();
+      if (res.added.length === 0) {
+        setAutoSetupMessage(
+          "No local NINA, ASCOM Alpaca, or INDI observatory software was detected. Start NINA/Alpaca/INDI or add a rig manually.",
+        );
+      }
+    } catch (cause) {
+      setAutoSetupMessage(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setAutoSetupBusy(false);
+    }
+  };
 
   const startNina = async (profileId?: string) => {
     if (!client || startingNina) return;
@@ -81,10 +107,26 @@ export function DashboardView({
             telescope rig.
           </CardDescription>
         </CardHeader>
-        <CardContent>
-          <Button onPress={onOpenProviders}>
-            <Text>Configure Providers</Text>
-          </Button>
+        <CardContent className="gap-3">
+          <View className="flex-row flex-wrap gap-2">
+            <Button disabled={autoSetupBusy} onPress={() => void handleAutoDetect()}>
+              <Sparkles size={14} color="#18181b" />
+              <Text>{autoSetupBusy ? "Scanning..." : "Auto-Detect Observatory"}</Text>
+            </Button>
+            <Button variant="outline" disabled={autoSetupBusy} onPress={onOpenProviders}>
+              <Text>Configure Manually</Text>
+            </Button>
+          </View>
+          {autoSetupMessage ? (
+            <Alert variant="warning">
+              <AlertDescription>{autoSetupMessage}</AlertDescription>
+            </Alert>
+          ) : null}
+          {autoSetupWarnings.map((warning) => (
+            <Alert key={warning} variant="warning">
+              <AlertDescription>{warning}</AlertDescription>
+            </Alert>
+          ))}
         </CardContent>
       </Card>
     );

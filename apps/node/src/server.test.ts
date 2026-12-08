@@ -243,7 +243,17 @@ describe("mission-control node HTTP, WS, MCP, multi-provider, agent, and static 
       () => nina.close(),
     );
 
-    const rig = await createRigService({ baseDir: tempDir });
+    const rig = await createRigService({
+      baseDir: tempDir,
+      discoverOptions: {
+        env: {},
+        ninaPorts: [nina.port],
+        ascomPorts: [new URL(ascom.url).port ? Number(new URL(ascom.url).port) : 11111],
+        indiPorts: [indi.port],
+        skipUdpDiscovery: true,
+        probeTimeoutMs: 1000,
+      },
+    });
     cleanups.push(() => rig.dispose());
 
     let outputCb: ((chunk: string) => void) | undefined;
@@ -315,7 +325,46 @@ describe("mission-control node HTTP, WS, MCP, multi-provider, agent, and static 
 
     expect((await fetch(`${started.url}/api/observatory/status`)).status).toBe(401);
 
-    // Configure NINA + ASCOM + INDI rigs together
+    // Auto-discovery and auto-setup via HTTP + MCP
+    const discoverRes = (await (
+      await fetch(`${started.url}/api/observatory/discover`, { headers: authHeaders })
+    ).json()) as { rigs: Array<{ rig: { provider: string }; status: string }> };
+    expect(discoverRes.rigs.map((r) => r.rig.provider)).toEqual(["nina", "ascom", "indi"]);
+
+    const mcpDiscover = (await (
+      await fetch(`${started.url}/mcp`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 99,
+          method: "tools/call",
+          params: { name: "mc_observatory_discover", arguments: {} },
+        }),
+      })
+    ).json()) as { result: { content: Array<{ text: string }> } };
+    expect(JSON.parse(mcpDiscover.result.content[0]!.text).rigs).toHaveLength(3);
+
+    const autoSetupRes = (await (
+      await fetch(`${started.url}/api/observatory/auto-setup`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({}),
+      })
+    ).json()) as { added: unknown[]; observatory: { rigs: unknown[] } };
+    expect(autoSetupRes.added).toHaveLength(3);
+    expect(autoSetupRes.observatory.rigs).toHaveLength(3);
+
+    const secondAutoSetup = (await (
+      await fetch(`${started.url}/api/observatory/auto-setup`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({}),
+      })
+    ).json()) as { added: unknown[] };
+    expect(secondAutoSetup.added).toHaveLength(0);
+
+    // Configure NINA + ASCOM + INDI rigs together with explicit test ids
     const patchRes = await fetch(`${started.url}/api/observatory/config`, {
       method: "PATCH",
       headers: authHeaders,

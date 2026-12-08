@@ -236,6 +236,17 @@ export async function startNodeHttpServer(input: {
         sendJson(res, 200, { paths: await input.rig.detect() });
         return;
       }
+      if (method === "GET" && pathname === "/api/observatory/discover") {
+        sendJson(res, 200, await input.rig.discover());
+        return;
+      }
+      if (method === "POST" && pathname === "/api/observatory/auto-setup") {
+        const body = await readJsonBody(req);
+        const replace =
+          typeof body === "object" && body !== null && (body as { replace?: unknown }).replace === true;
+        sendJson(res, 200, await input.rig.autoSetup({ replace }));
+        return;
+      }
       if (method === "GET" && pathname === "/api/observatory/targets") {
         const kindsRaw = url.searchParams.get("kinds") ?? "";
         const kinds = kindsRaw

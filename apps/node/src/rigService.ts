@@ -18,8 +18,10 @@ import { fieldOfView } from "@mission-control/core/framing";
 import { resolveTarget, type Target } from "@mission-control/core/target";
 import {
   ObservatoryCameraDevice,
+  type ObservatoryAutoSetupResult,
   type ObservatoryCameraServerAction,
   type ObservatoryCameraServerStatus,
+  type ObservatoryDiscoveryReport,
   type ObservatoryEquipmentCommand,
   type ObservatoryGuiding,
   type ObservatoryImageResult,
@@ -67,6 +69,16 @@ import {
   saveNodeConfig,
   updateNodeObservatorySettings,
 } from "./config.ts";
+import {
+  detectNinaExecutables,
+  discoverLocalObservatories,
+  type DiscoverLocalOptions,
+  listNinaProfiles,
+  mergeDiscoveredRigs,
+  parseNinaProfileName,
+} from "./discovery.ts";
+
+export { detectNinaExecutables, listNinaProfiles, parseNinaProfileName };
 
 const execFileAsync = NodeUtil.promisify(NodeChildProcess.execFile);
 
@@ -123,26 +135,6 @@ export interface TargetsQueryInput {
   readonly limit?: number | undefined;
 }
 
-/** The profile's own `<Name>`: directly under the root element, not nested equipment names. */
-export const parseNinaProfileName = (xml: string): string | undefined => {
-  let depth = 0;
-  for (const tag of xml.matchAll(/<(\/?)([\w:.]+)[^>]*?(\/?)>/g)) {
-    const [whole, closing, name, selfClosing] = tag;
-    if (whole.startsWith("<?") || whole.startsWith("<!")) continue;
-    if (closing === "/") {
-      depth--;
-      continue;
-    }
-    if (depth === 1 && name === "Name" && selfClosing !== "/") {
-      const start = (tag.index ?? 0) + whole.length;
-      const end = xml.indexOf("</", start);
-      return end === -1 ? undefined : xml.slice(start, end).trim() || undefined;
-    }
-    if (selfClosing !== "/") depth++;
-  }
-  return undefined;
-};
-
 export function resolveLoadedSequenceName(
   sequence: SequenceActivity | undefined,
   lastLoaded: LoadedSequenceRecord | undefined,
@@ -162,60 +154,6 @@ async function fileExists(filePath: string): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-export async function detectNinaExecutables(
-  env: NodeJS.ProcessEnv = process.env,
-): Promise<string[]> {
-  const roots = [
-    ...new Set(
-      [
-        env["ProgramW6432"],
-        env["ProgramFiles"],
-        env["ProgramFiles(x86)"],
-        env["LOCALAPPDATA"] ? NodePath.join(env["LOCALAPPDATA"], "Programs") : undefined,
-      ].filter((root): root is string => typeof root === "string" && root !== ""),
-    ),
-  ];
-  const found: string[] = [];
-  for (const root of roots) {
-    let entries: string[];
-    try {
-      entries = await NodeFSP.readdir(root);
-    } catch {
-      continue;
-    }
-    for (const entry of entries.filter((name) => name.toUpperCase().startsWith("N.I.N.A"))) {
-      const candidate = NodePath.join(root, entry, "NINA.exe");
-      if (await fileExists(candidate)) found.push(candidate);
-    }
-  }
-  return found;
-}
-
-export async function listNinaProfiles(
-  env: NodeJS.ProcessEnv = process.env,
-): Promise<Array<{ id: string; name: string }>> {
-  const local = env["LOCALAPPDATA"];
-  if (!local) return [];
-  const directory = NodePath.join(local, "NINA", "Profiles");
-  let files: string[];
-  try {
-    files = await NodeFSP.readdir(directory);
-  } catch {
-    return [];
-  }
-  const found: Array<{ id: string; name: string }> = [];
-  for (const file of files.filter((name) => name.toLowerCase().endsWith(".profile"))) {
-    try {
-      const xml = await NodeFSP.readFile(NodePath.join(directory, file), "utf8");
-      const id = file.slice(0, -".profile".length);
-      found.push({ id, name: parseNinaProfileName(xml) ?? id });
-    } catch {
-      // Skip unreadable profile files.
-    }
-  }
-  return found.sort((left, right) => left.name.localeCompare(right.name));
 }
 
 function dialRtsp(url: string) {
@@ -275,6 +213,8 @@ export interface RigService {
   readonly targets: (query: TargetsQueryInput, rigId?: string) => Promise<ObservatoryTargets>;
   readonly profiles: () => Promise<Array<{ id: string; name: string }>>;
   readonly detect: () => Promise<string[]>;
+  readonly discover: () => Promise<ObservatoryDiscoveryReport>;
+  readonly autoSetup: (options?: { readonly replace?: boolean }) => Promise<ObservatoryAutoSetupResult>;
   readonly target: (name: string) => Promise<Target>;
   readonly readSequence: (rigId?: string) => Promise<unknown>;
   readonly sequenceCommand: (
@@ -307,6 +247,7 @@ export interface RigService {
 
 export async function createRigService(options?: {
   readonly baseDir?: string;
+  readonly discoverOptions?: Omit<DiscoverLocalOptions, "existingRigs">;
 }): Promise<RigService> {
   const baseDir = options?.baseDir ?? defaultNodeDir();
   const serviceScope = await Effect.runPromise(Scope.make());
@@ -1239,6 +1180,30 @@ export async function createRigService(options?: {
     },
     profiles: () => listNinaProfiles(),
     detect: () => detectNinaExecutables(),
+    discover: async () => {
+      const settings = await loadSettings();
+      return discoverLocalObservatories({
+        ...options?.discoverOptions,
+        existingRigs: settings.rigs,
+      });
+    },
+    autoSetup: async (setupOpts) => {
+      const config = await loadNodeConfig(baseDir);
+      const discovery = await discoverLocalObservatories({
+        ...options?.discoverOptions,
+        existingRigs: setupOpts?.replace === true ? [] : config.observatory.rigs,
+      });
+      const { observatory, added } = mergeDiscoveredRigs(
+        config.observatory,
+        discovery,
+        setupOpts,
+      );
+      if (added.length > 0 || setupOpts?.replace === true) {
+        await saveNodeConfig(baseDir, { ...config, observatory });
+        await pruneStaleIndiDrivers(observatory);
+      }
+      return { observatory, added, discovery };
+    },
     target: (name) => runEffect(resolveTarget(name).pipe(Effect.provide(FetchHttpClient.layer))),
     readSequence: async (rigId) => {
       const { driver } = await ensureConnectedDriver({ rigId });
