@@ -1,0 +1,25 @@
+{
+  "name": "mission-control-v2",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.14.0",
+  "scripts": {
+    "build:node": "pnpm --filter @mission-control/node build",
+    "build:web": "pnpm --filter @mission-control/app build:web",
+    "build": "pnpm --filter @mission-control/node build && pnpm --filter @mission-control/app build:web",
+    "dev:node": "pnpm --filter @mission-control/node dev",
+    "dev:app": "pnpm --filter @mission-control/app start",
+    "dev:web": "pnpm --filter @mission-control/app web",
+    "test": "vp test run",
+    "typecheck": "pnpm -r typecheck",
+    "fmt": "vp fmt"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vite-plus": "catalog:"
+  },
+  "engines": {
+    "node": ">=22.16"
+  }
+}

@@ -1,0 +1,48 @@
+{
+  "name": "@mission-control/protocol",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./observatory": {
+      "types": "./src/observatory.ts",
+      "import": "./src/observatory.ts"
+    },
+    "./settings": {
+      "types": "./src/settings.ts",
+      "import": "./src/settings.ts"
+    },
+    "./targets": {
+      "types": "./src/targets.ts",
+      "import": "./src/targets.ts"
+    },
+    "./agents": {
+      "types": "./src/agents.ts",
+      "import": "./src/agents.ts"
+    },
+    "./fmp4": {
+      "types": "./src/fmp4.ts",
+      "import": "./src/fmp4.ts"
+    },
+    "./camera": {
+      "types": "./src/camera.ts",
+      "import": "./src/camera.ts"
+    },
+    "./client": {
+      "types": "./src/client.ts",
+      "import": "./src/client.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vp test run --config ../../vite.config.ts --dir ."
+  },
+  "dependencies": {
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@effect/vitest": "catalog:",
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

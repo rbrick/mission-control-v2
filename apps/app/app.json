@@ -1,0 +1,29 @@
+{
+  "expo": {
+    "name": "Mission Control",
+    "slug": "mission-control",
+    "version": "0.1.0",
+    "scheme": "mission-control",
+    "platforms": ["ios", "android", "web"],
+    "orientation": "default",
+    "userInterfaceStyle": "dark",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "io.missioncontrol.app",
+      "infoPlist": {
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": true
+        },
+        "NSLocalNetworkUsageDescription": "Allow Mission Control to connect to your observatory control node over LAN or Tailscale."
+      }
+    },
+    "android": {
+      "package": "io.missioncontrol.app"
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single"
+    },
+    "plugins": ["expo-secure-store"]
+  }
+}

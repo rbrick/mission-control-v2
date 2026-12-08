@@ -1,0 +1,11 @@
+node_modules
+dist
+.expo
+ios
+android
+web-build
+*.tsbuildinfo
+.vite-plus
+.mission-control
+*.log
+uniwind-types.d.ts

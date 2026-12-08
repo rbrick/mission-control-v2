@@ -1,0 +1,300 @@
+import type {
+  AgentLoginSession,
+  AgentPromptRequest,
+  AgentPromptResponse,
+  AgentProviderKind,
+  AgentProviderStatus,
+} from "./agents.ts";
+import { observatoryCameraStreamUrl } from "./camera.ts";
+import type {
+  ObservatoryCameraServerAction,
+  ObservatoryCameraServerStatus,
+  ObservatoryEquipmentCommand,
+  ObservatoryGuiding,
+  ObservatoryImageResult,
+  ObservatoryRigSummary,
+  ObservatorySequenceCommand,
+  ObservatoryStatus,
+} from "./observatory.ts";
+import type { ObservatorySequence, ObservatorySettings } from "./settings.ts";
+import type {
+  ObservatoryTargetKind,
+  ObservatoryTargetSort,
+  ObservatoryTargets,
+} from "./targets.ts";
+
+export interface NodeHealthResponse {
+  readonly ok: boolean;
+  readonly version: string;
+  readonly rigs: ReadonlyArray<ObservatoryRigSummary>;
+  readonly webServed?: boolean | undefined;
+}
+
+export interface ObservatoryTargetsQuery {
+  readonly kinds?: ReadonlyArray<ObservatoryTargetKind> | undefined;
+  readonly query?: string | undefined;
+  readonly sort?: ObservatoryTargetSort | undefined;
+  readonly minAltitudeDeg?: number | undefined;
+  readonly limit?: number | undefined;
+}
+
+export type MountCommandPayload =
+  | { readonly action: "home" | "park" | "unpark" | "stop" }
+  | {
+      readonly action: "slew";
+      readonly target: { readonly name: string; readonly raDeg: number; readonly decDeg: number };
+      readonly center?: boolean | undefined;
+    };
+
+export class MissionControlClientError extends Error {
+  readonly status: number;
+  readonly code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.name = "MissionControlClientError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export interface MissionControlClientOptions {
+  readonly baseUrl: string;
+  readonly token: string;
+  readonly fetch?: typeof globalThis.fetch | undefined;
+}
+
+export interface MissionControlClient {
+  readonly baseUrl: string;
+  readonly health: (signal?: AbortSignal) => Promise<NodeHealthResponse>;
+  readonly status: (rigId?: string, signal?: AbortSignal) => Promise<ObservatoryStatus>;
+  readonly guiding: (
+    rigId?: string,
+    signal?: AbortSignal,
+  ) => Promise<{ readonly guiding?: ObservatoryGuiding }>;
+  readonly image: (
+    index: number,
+    options?: { readonly rigId?: string; readonly retry?: boolean; readonly signal?: AbortSignal },
+  ) => Promise<ObservatoryImageResult>;
+  readonly targets: (
+    query: ObservatoryTargetsQuery,
+    rigId?: string,
+    signal?: AbortSignal,
+  ) => Promise<ObservatoryTargets>;
+  readonly resolveTarget: (
+    name: string,
+    rigId?: string,
+    signal?: AbortSignal,
+  ) => Promise<{ readonly name: string; readonly raDeg: number; readonly decDeg: number }>;
+  readonly profiles: (
+    rigId?: string,
+    signal?: AbortSignal,
+  ) => Promise<{ readonly profiles: ReadonlyArray<{ readonly id: string; readonly name: string }> }>;
+  readonly detectNina: (signal?: AbortSignal) => Promise<{ readonly paths: ReadonlyArray<string> }>;
+  readonly readSequence: (rigId?: string, signal?: AbortSignal) => Promise<{ readonly sequence: unknown }>;
+  readonly sequenceCommand: (
+    command: ObservatorySequenceCommand,
+    rigId?: string,
+  ) => Promise<{ readonly ok: true } | { readonly ok: false; readonly detail: string }>;
+  readonly loadSequence: (
+    sequence: ObservatorySequence,
+    options?: { readonly rigId?: string; readonly save?: boolean },
+  ) => Promise<{ readonly loaded: string }>;
+  readonly mountCommand: (
+    payload: MountCommandPayload,
+    rigId?: string,
+  ) => Promise<{ readonly result: string }>;
+  readonly equipmentCommand: (
+    command: ObservatoryEquipmentCommand,
+    rigId?: string,
+  ) => Promise<
+    | { readonly ok: true; readonly message?: string }
+    | { readonly ok: false; readonly detail: string }
+  >;
+  readonly cameraServer: (
+    action: ObservatoryCameraServerAction,
+  ) => Promise<ObservatoryCameraServerStatus>;
+  readonly getConfig: (signal?: AbortSignal) => Promise<{ readonly observatory: ObservatorySettings }>;
+  readonly patchConfig: (
+    patch: Partial<ObservatorySettings>,
+  ) => Promise<{ readonly observatory: ObservatorySettings }>;
+  readonly listAgentProviders: (
+    signal?: AbortSignal,
+  ) => Promise<{ readonly providers: ReadonlyArray<AgentProviderStatus> }>;
+  readonly startAgentLogin: (provider: AgentProviderKind) => Promise<AgentLoginSession>;
+  readonly getAgentLogin: (
+    sessionId: string,
+    signal?: AbortSignal,
+  ) => Promise<AgentLoginSession>;
+  readonly cancelAgentLogin: (sessionId: string) => Promise<AgentLoginSession>;
+  readonly logoutAgent: (
+    provider: AgentProviderKind,
+  ) => Promise<{ readonly ok: boolean; readonly detail?: string }>;
+  readonly promptAgent: (request: AgentPromptRequest) => Promise<AgentPromptResponse>;
+  readonly cameraStreamUrl: (rigId?: string) => string;
+}
+
+export function createMissionControlClient(
+  options: MissionControlClientOptions,
+): MissionControlClient {
+  const baseUrl = options.baseUrl.replace(/\/+$/, "");
+  const fetchImpl = options.fetch ?? globalThis.fetch;
+
+  const buildUrl = (
+    path: string,
+    params?: Record<string, string | number | boolean | undefined>,
+  ): string => {
+    const url = new URL(`${baseUrl}${path}`);
+    if (params) {
+      for (const [key, value] of Object.entries(params)) {
+        if (value !== undefined && value !== "") {
+          url.searchParams.set(key, String(value));
+        }
+      }
+    }
+    return url.toString();
+  };
+
+  const requestJson = async <T>(
+    method: "GET" | "POST" | "PATCH" | "DELETE",
+    path: string,
+    opts?: {
+      readonly params?: Record<string, string | number | boolean | undefined>;
+      readonly body?: unknown;
+      readonly auth?: boolean;
+      readonly signal?: AbortSignal | undefined;
+    },
+  ): Promise<T> => {
+    const headers: Record<string, string> = {};
+    if (opts?.auth !== false) {
+      headers["authorization"] = `Bearer ${options.token}`;
+    }
+    if (opts?.body !== undefined) {
+      headers["content-type"] = "application/json";
+    }
+    const response = await fetchImpl(buildUrl(path, opts?.params), {
+      method,
+      headers,
+      ...(opts?.body === undefined ? {} : { body: JSON.stringify(opts.body) }),
+      ...(opts?.signal === undefined ? {} : { signal: opts.signal }),
+    });
+    const text = await response.text();
+    let parsed: Record<string, unknown> | undefined;
+    if (text) {
+      try {
+        parsed = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        parsed = undefined;
+      }
+    }
+    if (!response.ok) {
+      const code = typeof parsed?.["error"] === "string" ? parsed["error"] : `http_${response.status}`;
+      const detail =
+        typeof parsed?.["detail"] === "string"
+          ? parsed["detail"]
+          : text || `Request failed with HTTP ${response.status}`;
+      throw new MissionControlClientError(response.status, code, detail);
+    }
+    return (parsed ?? {}) as T;
+  };
+
+  return {
+    baseUrl,
+    health: (signal) => requestJson("GET", "/health", { auth: false, signal }),
+    status: (rigId, signal) =>
+      requestJson("GET", "/api/observatory/status", {
+        params: { rig: rigId },
+        signal,
+      }),
+    guiding: (rigId, signal) =>
+      requestJson("GET", "/api/observatory/guiding", {
+        params: { rig: rigId },
+        signal,
+      }),
+    image: (index, opts) =>
+      requestJson("GET", "/api/observatory/image", {
+        params: {
+          index,
+          rig: opts?.rigId,
+          retry: opts?.retry ? "1" : undefined,
+        },
+        signal: opts?.signal,
+      }),
+    targets: (query, rigId, signal) =>
+      requestJson("GET", "/api/observatory/targets", {
+        params: {
+          rig: rigId,
+          kinds: query.kinds && query.kinds.length > 0 ? query.kinds.join(",") : undefined,
+          query: query.query?.trim() || undefined,
+          sort: query.sort,
+          minAltitudeDeg: query.minAltitudeDeg,
+          limit: query.limit,
+        },
+        signal,
+      }),
+    resolveTarget: (name, rigId, signal) =>
+      requestJson("GET", "/api/observatory/target", {
+        params: { name, rig: rigId },
+        signal,
+      }),
+    profiles: (rigId, signal) =>
+      requestJson("GET", "/api/observatory/profiles", {
+        params: { rig: rigId },
+        signal,
+      }),
+    detectNina: (signal) => requestJson("GET", "/api/observatory/detect", { signal }),
+    readSequence: (rigId, signal) =>
+      requestJson("GET", "/api/observatory/sequence-state", {
+        params: { rig: rigId },
+        signal,
+      }),
+    sequenceCommand: (command, rigId) =>
+      requestJson("POST", "/api/observatory/sequence", {
+        params: { rig: rigId },
+        body: command,
+      }),
+    loadSequence: (sequence, opts) =>
+      requestJson("POST", "/api/observatory/sequence-load", {
+        params: { rig: opts?.rigId },
+        body: { sequence, save: opts?.save ?? true },
+      }),
+    mountCommand: (payload, rigId) =>
+      requestJson("POST", "/api/observatory/mount", {
+        params: { rig: rigId },
+        body: payload,
+      }),
+    equipmentCommand: (command, rigId) =>
+      requestJson("POST", "/api/observatory/equipment", {
+        params: { rig: rigId },
+        body: command,
+      }),
+    cameraServer: (action) =>
+      requestJson("POST", "/api/observatory/camera-server", {
+        body: { action },
+      }),
+    getConfig: (signal) => requestJson("GET", "/api/observatory/config", { signal }),
+    patchConfig: (patch) =>
+      requestJson("PATCH", "/api/observatory/config", {
+        body: { observatory: patch },
+      }),
+    listAgentProviders: (signal) => requestJson("GET", "/api/agents/providers", { signal }),
+    startAgentLogin: (provider) =>
+      requestJson("POST", "/api/agents/login", {
+        body: { provider },
+      }),
+    getAgentLogin: (sessionId, signal) =>
+      requestJson("GET", `/api/agents/login/${encodeURIComponent(sessionId)}`, { signal }),
+    cancelAgentLogin: (sessionId) =>
+      requestJson("DELETE", `/api/agents/login/${encodeURIComponent(sessionId)}`),
+    logoutAgent: (provider) =>
+      requestJson("POST", "/api/agents/logout", {
+        body: { provider },
+      }),
+    promptAgent: (request) =>
+      requestJson("POST", "/api/agents/prompt", {
+        body: request,
+      }),
+    cameraStreamUrl: (rigId) =>
+      observatoryCameraStreamUrl({ baseUrl, token: options.token, rigId }),
+  };
+}
