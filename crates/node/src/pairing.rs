@@ -144,7 +144,27 @@ fn is_loopback_host_header(headers: &HeaderMap) -> bool {
 }
 
 fn is_local(peer: &SocketAddr, headers: &HeaderMap) -> bool {
-    peer.ip().is_loopback() && is_loopback_host_header(headers)
+    if !peer.ip().is_loopback() || !is_loopback_host_header(headers) {
+        return false;
+    }
+    if headers.contains_key(header::AUTHORIZATION)
+        || headers.contains_key("forwarded")
+        || headers.contains_key("x-forwarded-for")
+        || headers.contains_key("x-forwarded-host")
+        || headers.contains_key("x-real-ip")
+    {
+        return false;
+    }
+    if let Some(fetch_site) = headers.get("sec-fetch-site") {
+        let allowed = fetch_site
+            .to_str()
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "none" | "same-origin"));
+        if !allowed {
+            return false;
+        }
+    }
+    true
 }
 
 fn local_only() -> Response {
@@ -163,6 +183,8 @@ async fn page_handler(ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: Heade
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
             (header::CACHE_CONTROL, "no-store"),
+            (header::X_FRAME_OPTIONS, "DENY"),
+            (header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"),
         ],
         PAIRING_HTML,
     )
@@ -174,11 +196,19 @@ async fn state_handler(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
-    if !is_local(&peer, &headers) {
+    if !is_local(&peer, &headers) || !headers.contains_key(RESCAN_HEADER) {
         return local_only();
     }
     match pairing_snapshot(&state).await {
-        Ok(snapshot) => ([(header::CACHE_CONTROL, "no-store")], Json(snapshot)).into_response(),
+        Ok(snapshot) => (
+            [
+                (header::CACHE_CONTROL, "no-store"),
+                (header::X_FRAME_OPTIONS, "DENY"),
+                (header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"),
+            ],
+            Json(snapshot),
+        )
+            .into_response(),
         Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err).into_response(),
     }
 }
@@ -193,11 +223,18 @@ async fn rescan_handler(
         return local_only();
     }
     match state.rig.auto_setup(false).await {
-        Ok(result) => Json(json!({
-            "added": result.added.iter().map(format_rig_summary).collect::<Vec<_>>(),
-            "warnings": result.discovery.warnings,
-        }))
-        .into_response(),
+        Ok(result) => (
+            [
+                (header::CACHE_CONTROL, "no-store"),
+                (header::X_FRAME_OPTIONS, "DENY"),
+                (header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"),
+            ],
+            Json(json!({
+                "added": result.added.iter().map(format_rig_summary).collect::<Vec<_>>(),
+                "warnings": result.discovery.warnings,
+            })),
+        )
+            .into_response(),
         Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err).into_response(),
     }
 }
@@ -281,7 +318,7 @@ async function copy(text, btn) {
 }
 let current = null;
 async function refresh() {
-  const res = await fetch("/pair/state", { cache: "no-store" });
+  const res = await fetch("/pair/state", { cache: "no-store", headers: { "x-mission-control": "pair" } });
   if (!res.ok) return;
   const s = await res.json();
   current = s;
@@ -331,5 +368,21 @@ mod tests {
         // DNS rebinding: a loopback connection carrying someone else's hostname.
         assert!(!is_local(&loopback, &headers("evil.example:3790")));
         assert!(!is_local(&loopback, &HeaderMap::new()));
+
+        let mut proxied = headers("127.0.0.1:3790");
+        proxied.insert(header::AUTHORIZATION, "Bearer abc".parse().unwrap());
+        assert!(!is_local(&loopback, &proxied));
+
+        let mut forwarded = headers("127.0.0.1:3790");
+        forwarded.insert("x-forwarded-for", "10.0.0.5".parse().unwrap());
+        assert!(!is_local(&loopback, &forwarded));
+
+        let mut cross_site = headers("127.0.0.1:3790");
+        cross_site.insert("sec-fetch-site", "cross-site".parse().unwrap());
+        assert!(!is_local(&loopback, &cross_site));
+
+        let mut same_origin = headers("127.0.0.1:3790");
+        same_origin.insert("sec-fetch-site", "same-origin".parse().unwrap());
+        assert!(is_local(&loopback, &same_origin));
     }
 }

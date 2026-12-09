@@ -896,6 +896,38 @@ pub enum RigConfig {
     },
 }
 
+pub fn is_valid_host(host: &str) -> bool {
+    let trimmed = host.trim();
+    if trimmed.is_empty() || trimmed.len() > 253 {
+        return false;
+    }
+    if trimmed.starts_with('[') && trimmed.ends_with(']') {
+        return trimmed[1..trimmed.len() - 1]
+            .parse::<std::net::Ipv6Addr>()
+            .is_ok();
+    }
+    if trimmed.parse::<std::net::IpAddr>().is_ok() {
+        return true;
+    }
+    !trimmed.starts_with('-')
+        && !trimmed.starts_with('.')
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+}
+
+pub fn is_valid_http_base_url(raw: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(raw.trim()) else {
+        return false;
+    };
+    matches!(parsed.scheme(), "http" | "https")
+        && parsed.host_str().is_some_and(|h| !h.is_empty())
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.query().is_none()
+        && parsed.fragment().is_none()
+}
+
 impl RigConfig {
     pub fn id(&self) -> &str {
         match self {
@@ -952,15 +984,15 @@ impl RigConfig {
                 *host = host.trim().to_string();
                 *executable_path = executable_path.trim().to_string();
                 *profile_id = profile_id.trim().to_string();
-                if id.is_empty() || name.is_empty() || host.is_empty() || *port == 0 {
+                if id.is_empty() || name.is_empty() || !is_valid_host(host) || *port == 0 {
                     return Err("Invalid NINA rig config.".to_string());
                 }
             }
             Self::Ascom { id, name, base_url, .. } => {
                 *id = id.trim().to_string();
                 *name = name.trim().to_string();
-                *base_url = base_url.trim().to_string();
-                if id.is_empty() || name.is_empty() || base_url.is_empty() {
+                *base_url = base_url.trim().trim_end_matches('/').to_string();
+                if id.is_empty() || name.is_empty() || !is_valid_http_base_url(base_url) {
                     return Err("Invalid ASCOM rig config.".to_string());
                 }
             }
@@ -968,7 +1000,7 @@ impl RigConfig {
                 *id = id.trim().to_string();
                 *name = name.trim().to_string();
                 *host = host.trim().to_string();
-                if id.is_empty() || name.is_empty() || host.is_empty() || *port == 0 {
+                if id.is_empty() || name.is_empty() || !is_valid_host(host) || *port == 0 {
                     return Err("Invalid INDI rig config.".to_string());
                 }
             }

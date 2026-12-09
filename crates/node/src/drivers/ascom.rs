@@ -131,12 +131,16 @@ pub struct AscomDriver {
 
 impl AscomDriver {
     pub fn new(base_url: impl Into<String>, devices: Option<AscomDeviceMap>) -> Self {
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("ascom http client");
         Self {
             base_url: base_url.into().trim_end_matches('/').to_string(),
             devices_override: devices.unwrap_or_default(),
             client_id: 4201,
             tx_counter: AtomicU64::new(0),
-            http: reqwest::Client::new(),
+            http,
             cached_devices: RwLock::new(None),
         }
     }

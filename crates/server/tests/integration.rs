@@ -272,6 +272,25 @@ async fn pairs_nodes_relays_rigs_and_runs_agents_across_the_fleet() {
     assert_eq!(status["rigId"], "east");
     assert_eq!(status["rigName"], "East Dome");
 
+    // 3b. Relay allowlist blocks non-observatory/node-local endpoints (pairing & MCP).
+    let blocked_pair = client
+        .get(format!("{}/api/nodes/{node_id}/pair/state", started.url))
+        .header("authorization", &auth)
+        .header("x-mission-control", "pair")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(blocked_pair.status(), StatusCode::FORBIDDEN);
+
+    let blocked_mcp = client
+        .post(format!("{}/api/nodes/{node_id}/mcp", started.url))
+        .header("authorization", &auth)
+        .json(&serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(blocked_mcp.status(), StatusCode::FORBIDDEN);
+
     // 4. The camera WebSocket is relayed too: the node has no camera, and its close reaches us.
     let ws_url = format!(
         "ws://127.0.0.1:{}/api/nodes/{node_id}/ws/observatory/camera?token={}",

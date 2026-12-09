@@ -15,6 +15,49 @@ use crate::config::PairedNode;
 
 const CLIENT_AUTH_PARAMS: [&str; 2] = ["token", "wsTicket"];
 
+const ALLOWED_RELAY_HTTP_PATHS: &[&str] = &[
+    "api/observatory/status",
+    "api/observatory/driver-status",
+    "api/observatory/guiding",
+    "api/observatory/profiles",
+    "api/observatory/detect",
+    "api/observatory/discover",
+    "api/observatory/auto-setup",
+    "api/observatory/targets",
+    "api/observatory/target",
+    "api/observatory/night-plan",
+    "api/observatory/image",
+    "api/observatory/sequence-state",
+    "api/observatory/sequence",
+    "api/observatory/sequence-load",
+    "api/observatory/mount",
+    "api/observatory/equipment",
+    "api/observatory/camera-server",
+    "api/observatory/config",
+];
+
+pub fn is_allowed_relay_path(path: &str, is_ws: bool) -> bool {
+    if path.contains("..")
+        || path.contains('\\')
+        || path.contains('@')
+        || path.contains('?')
+        || path.contains('#')
+        || path.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return false;
+    }
+    let lower = path.to_ascii_lowercase();
+    if lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c") {
+        return false;
+    }
+    let normalized = path.trim_start_matches('/');
+    if is_ws {
+        normalized == "ws/observatory/camera"
+    } else {
+        ALLOWED_RELAY_HTTP_PATHS.contains(&normalized)
+    }
+}
+
 fn node_query(params: &HashMap<String, String>) -> Vec<(&str, &str)> {
     params
         .iter()
@@ -164,4 +207,27 @@ pub fn is_ws_upgrade(headers: &HeaderMap) -> bool {
         .get(header::UPGRADE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relay_allowlist_blocks_pairing_mcp_and_traversal() {
+        assert!(is_allowed_relay_path("api/observatory/status", false));
+        assert!(is_allowed_relay_path("/api/observatory/config", false));
+        assert!(is_allowed_relay_path("ws/observatory/camera", true));
+
+        assert!(!is_allowed_relay_path("ws/observatory/camera", false));
+        assert!(!is_allowed_relay_path("api/observatory/status", true));
+        assert!(!is_allowed_relay_path("pair", false));
+        assert!(!is_allowed_relay_path("pair/state", false));
+        assert!(!is_allowed_relay_path("pair/rescan", false));
+        assert!(!is_allowed_relay_path("mcp", false));
+        assert!(!is_allowed_relay_path("health", false));
+        assert!(!is_allowed_relay_path("api/observatory/../pair/state", false));
+        assert!(!is_allowed_relay_path("api/observatory/%2e%2e/pair/state", false));
+        assert!(!is_allowed_relay_path("api/observatory/status@evil.com", false));
+    }
 }

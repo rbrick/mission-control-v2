@@ -29,7 +29,7 @@ use mission_control_node::types::{AgentPromptRequest, AgentProviderKind};
 use crate::agents::AgentService;
 use crate::fleet::Fleet;
 use crate::mcp::handle_fleet_mcp;
-use crate::proxy::{forward_http, forward_ws, is_ws_upgrade};
+use crate::proxy::{forward_http, forward_ws, is_allowed_relay_path, is_ws_upgrade};
 
 const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -132,11 +132,15 @@ async fn relay_handler(
     Query(params): Query<HashMap<String, String>>,
     req: Request,
 ) -> Response {
+    let is_ws = is_ws_upgrade(req.headers());
+    if !is_allowed_relay_path(&path, is_ws) {
+        return json_error(StatusCode::FORBIDDEN, "forbidden", "This node path is not relayed.");
+    }
     let Some(node) = state.fleet.node(&id).await else {
         return json_error(StatusCode::NOT_FOUND, "not_found", "No paired rig PC has that id.");
     };
     let (mut parts, body) = req.into_parts();
-    if is_ws_upgrade(&parts.headers) {
+    if is_ws {
         return match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
             Ok(ws) => forward_ws(ws, &node, &path, &params).await,
             Err(rejection) => rejection.into_response(),

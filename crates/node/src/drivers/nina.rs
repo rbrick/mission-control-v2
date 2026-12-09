@@ -1276,10 +1276,14 @@ impl NinaDriver {
         let raw = base_url.into();
         let trimmed = raw.trim_end_matches('/').to_string();
         let root = format!("{trimmed}/v2/api");
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("nina http client");
         Self {
             base_url: trimmed,
             root,
-            http: reqwest::Client::new(),
+            http,
             sensor_width_px: Arc::new(Mutex::new(None)),
         }
     }

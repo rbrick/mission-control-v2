@@ -55,19 +55,33 @@ pub fn parse_node_link(url: &str, token: Option<&str>) -> Result<(String, String
         .map(str::to_string)
         .or(link_token)
         .ok_or_else(|| "Paste the node's pairing link, or its URL and token.".to_string())?;
-    let base = base.trim_end_matches('/');
-    if !(base.starts_with("http://") || base.starts_with("https://")) {
+    let parsed = reqwest::Url::parse(base.trim())
+        .map_err(|_| "The node URL must start with http:// or https://.".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
         return Err("The node URL must start with http:// or https://.".into());
     }
-    Ok((base.to_string(), token))
+    if parsed.host_str().is_none_or(str::is_empty) {
+        return Err("The node URL must include a host.".into());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("The node URL must not contain credentials.".into());
+    }
+    if parsed.query().is_some() || (parsed.path() != "" && parsed.path() != "/") {
+        return Err("The node URL must be an origin without a path or query.".into());
+    }
+    Ok((parsed.origin().ascii_serialization(), token))
 }
 
 impl Fleet {
     pub fn new(base_dir: PathBuf, config: ServerConfig) -> Self {
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("fleet http client");
         Self {
             base_dir,
             config: RwLock::new(config),
-            http: reqwest::Client::new(),
+            http,
         }
     }
 
@@ -210,7 +224,14 @@ mod tests {
             parse_node_link("http://rig:3790/", Some(" xyz ")).unwrap(),
             ("http://rig:3790".to_string(), "xyz".to_string())
         );
+        assert_eq!(
+            parse_node_link("http://[::1]:3790/", Some("xyz")).unwrap(),
+            ("http://[::1]:3790".to_string(), "xyz".to_string())
+        );
         assert!(parse_node_link("http://rig:3790", None).is_err());
         assert!(parse_node_link("rig:3790#token=a", None).is_err());
+        assert!(parse_node_link("http://user:pass@rig:3790/#token=a", None).is_err());
+        assert!(parse_node_link("http://rig:3790/extra?x=1#token=a", None).is_err());
+        assert!(parse_node_link("ftp://rig:3790/#token=a", None).is_err());
     }
 }

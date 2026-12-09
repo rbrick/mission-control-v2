@@ -320,7 +320,12 @@ async fn serves_multi_provider_rigs_mcp_and_ws_auth() {
     let pair_page = client.get(format!("{}/pair", started.url)).send().await.unwrap();
     assert_eq!(pair_page.status(), StatusCode::OK);
     assert!(pair_page.text().await.unwrap().contains("Pair this rig PC"));
-    let pair_state = client.get(format!("{}/pair/state", started.url)).send().await.unwrap();
+    let pair_state = client
+        .get(format!("{}/pair/state", started.url))
+        .header("x-mission-control", "pair")
+        .send()
+        .await
+        .unwrap();
     assert!(pair_state.headers().get("access-control-allow-origin").is_none());
     let pair_state: Value = pair_state.json().await.unwrap();
     assert!(pair_state["pairingLink"]
@@ -328,8 +333,31 @@ async fn serves_multi_provider_rigs_mcp_and_ws_auth() {
         .unwrap()
         .ends_with(&format!("#token={}", config.token)));
     assert!(pair_state["server"].is_null(), "nothing has checked in yet");
+    let no_custom_header = client
+        .get(format!("{}/pair/state", started.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_custom_header.status(), StatusCode::FORBIDDEN);
+    let with_auth = client
+        .get(format!("{}/pair/state", started.url))
+        .header("x-mission-control", "pair")
+        .header("authorization", &auth_header)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(with_auth.status(), StatusCode::FORBIDDEN);
+    let cross_site = client
+        .get(format!("{}/pair/state", started.url))
+        .header("x-mission-control", "pair")
+        .header("sec-fetch-site", "cross-site")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cross_site.status(), StatusCode::FORBIDDEN);
     let rebound = client
         .get(format!("{}/pair/state", started.url))
+        .header("x-mission-control", "pair")
         .header("host", "evil.example")
         .send()
         .await
@@ -350,6 +378,7 @@ async fn serves_multi_provider_rigs_mcp_and_ws_auth() {
     assert!(started.activity.last_contact().is_some(), "a server's tokened health check counts as contact");
     let pair_state: Value = client
         .get(format!("{}/pair/state", started.url))
+        .header("x-mission-control", "pair")
         .send()
         .await
         .unwrap()
