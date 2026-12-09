@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -28,8 +28,84 @@ struct PromptInvocation {
     provider_name: &'static str,
     exe: String,
     args: Vec<String>,
+    workspace: PathBuf,
     /// Claude's per-turn MCP config, removed once the turn ends.
     mcp_file: Option<PathBuf>,
+}
+
+const SAFE_AGENT_ENV_KEYS: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "PATHEXT",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TERM",
+    "NO_COLOR",
+    "COLORTERM",
+    "SHELL",
+    "USER",
+    "LOGNAME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_STATE_HOME",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "NODE_EXTRA_CA_CERTS",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+];
+
+fn provider_env_keys(provider: Option<AgentProviderKind>) -> &'static [&'static str] {
+    match provider {
+        Some(AgentProviderKind::Claude) => &[
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_BASE_URL",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "CLAUDE_CONFIG_DIR",
+        ],
+        Some(AgentProviderKind::Codex) => &["OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_HOME"],
+        Some(AgentProviderKind::Opencode) => {
+            &["OPENCODE_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"]
+        }
+        Some(AgentProviderKind::Gemini) => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+        Some(AgentProviderKind::Antigravity) | None => &[],
+    }
+}
+
+pub(crate) fn sanitized_agent_env(
+    env: &HashMap<String, String>,
+    provider: Option<AgentProviderKind>,
+) -> HashMap<String, String> {
+    let extra = provider_env_keys(provider);
+    env.iter()
+        .filter(|(k, _)| {
+            let upper = k.to_ascii_uppercase();
+            SAFE_AGENT_ENV_KEYS.contains(&upper.as_str()) || extra.contains(&upper.as_str())
+        })
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+fn is_valid_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && !id.starts_with('-')
+        && id.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 enum RawOutput {
@@ -189,6 +265,8 @@ pub trait AgentExecutor: Send + Sync {
         executable: &str,
         args: &[&str],
         timeout: Duration,
+        cwd: Option<&Path>,
+        env: Option<&HashMap<String, String>>,
     ) -> AgentCommandResult;
     async fn discover_models(&self, _provider: AgentProviderKind, _executable: &str) -> Result<Vec<serde_json::Value>, String> {
         Err("Model discovery is unavailable.".into())
@@ -197,6 +275,8 @@ pub trait AgentExecutor: Send + Sync {
         &self,
         executable: &str,
         args: &[&str],
+        cwd: Option<&Path>,
+        env: Option<&HashMap<String, String>>,
         on_output: Arc<dyn Fn(String) + Send + Sync>,
         on_exit: Arc<dyn Fn(Option<i32>) + Send + Sync>,
     ) -> Box<dyn AgentProcessHandle>;
@@ -206,6 +286,8 @@ pub trait AgentExecutor: Send + Sync {
         &self,
         executable: &str,
         args: &[&str],
+        cwd: Option<&Path>,
+        env: Option<&HashMap<String, String>>,
         on_stdout_line: Arc<dyn Fn(String) + Send + Sync>,
         on_stderr: Arc<dyn Fn(String) + Send + Sync>,
         on_exit: Arc<dyn Fn(Option<i32>) + Send + Sync>,
@@ -251,7 +333,8 @@ impl AgentExecutor for DefaultAgentExecutor {
         use serde_json::{Value, json};
 
         let mut cmd = Command::new(executable);
-        cmd.envs(&self.env)
+        cmd.env_clear()
+            .envs(sanitized_agent_env(&self.env, Some(provider)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -363,13 +446,25 @@ impl AgentExecutor for DefaultAgentExecutor {
         executable: &str,
         args: &[&str],
         timeout: Duration,
+        cwd: Option<&Path>,
+        env: Option<&HashMap<String, String>>,
     ) -> AgentCommandResult {
+        let fallback_env = if env.is_none() {
+            Some(sanitized_agent_env(&self.env, None))
+        } else {
+            None
+        };
+        let env_map = env.unwrap_or_else(|| fallback_env.as_ref().unwrap());
         let mut cmd = Command::new(executable);
         cmd.args(args)
-            .envs(&self.env)
+            .env_clear()
+            .envs(env_map)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if let Some(dir) = cwd {
+            cmd.current_dir(dir);
+        }
         #[cfg(windows)]
         cmd.creation_flags(0x08000000);
 
@@ -396,22 +491,29 @@ impl AgentExecutor for DefaultAgentExecutor {
         &self,
         executable: &str,
         args: &[&str],
+        cwd: Option<&Path>,
+        env: Option<&HashMap<String, String>>,
         on_output: Arc<dyn Fn(String) + Send + Sync>,
         on_exit: Arc<dyn Fn(Option<i32>) + Send + Sync>,
     ) -> Box<dyn AgentProcessHandle> {
         let exe = executable.to_string();
         let arg_vec: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
-        let env = self.env.clone();
+        let cwd = cwd.map(Path::to_path_buf);
+        let env = env.cloned().unwrap_or_else(|| sanitized_agent_env(&self.env, None));
         let cancel = Arc::new(tokio::sync::Notify::new());
         let cancel_task = Arc::clone(&cancel);
 
         tokio::spawn(async move {
             let mut cmd = Command::new(&exe);
             cmd.args(&arg_vec)
+                .env_clear()
                 .envs(&env)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
+            if let Some(dir) = cwd.as_deref() {
+                cmd.current_dir(dir);
+            }
             #[cfg(windows)]
             cmd.creation_flags(0x08000000);
 
@@ -461,24 +563,31 @@ impl AgentExecutor for DefaultAgentExecutor {
         &self,
         executable: &str,
         args: &[&str],
+        cwd: Option<&Path>,
+        env: Option<&HashMap<String, String>>,
         on_stdout_line: Arc<dyn Fn(String) + Send + Sync>,
         on_stderr: Arc<dyn Fn(String) + Send + Sync>,
         on_exit: Arc<dyn Fn(Option<i32>) + Send + Sync>,
     ) -> Box<dyn AgentProcessHandle> {
         let exe = executable.to_string();
         let arg_vec: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
-        let env = self.env.clone();
+        let cwd = cwd.map(Path::to_path_buf);
+        let env = env.cloned().unwrap_or_else(|| sanitized_agent_env(&self.env, None));
         let cancel = Arc::new(tokio::sync::Notify::new());
         let cancel_task = Arc::clone(&cancel);
 
         tokio::spawn(async move {
             let mut cmd = Command::new(&exe);
             cmd.args(&arg_vec)
+                .env_clear()
                 .envs(&env)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .kill_on_drop(true);
+            if let Some(dir) = cwd.as_deref() {
+                cmd.current_dir(dir);
+            }
             #[cfg(windows)]
             cmd.creation_flags(0x08000000);
 
@@ -618,6 +727,7 @@ pub struct AgentService {
     get_token: GetTokenFn,
     executor: Arc<dyn AgentExecutor>,
     sessions: Arc<Mutex<HashMap<String, SessionEntry>>>,
+    known_sessions: Arc<Mutex<HashSet<String>>>,
 }
 
 impl AgentService {
@@ -652,6 +762,7 @@ impl AgentService {
             get_token,
             executor,
             sessions: Arc::new(Mutex::new(HashMap::new())),
+            known_sessions: Arc::new(Mutex::new(HashSet::new())),
         }
     }
 
@@ -661,6 +772,10 @@ impl AgentService {
             .map(String::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
+    }
+
+    fn unsandboxed_agents_allowed(&self) -> bool {
+        self.non_empty_env("MISSION_CONTROL_ALLOW_UNSANDBOXED_AGENTS") == Some("1")
     }
 
     async fn file_exists(path: &Path) -> bool {
@@ -683,9 +798,10 @@ impl AgentService {
             };
         };
 
+        let provider_env = sanitized_agent_env(&self.env, Some(def.id));
         let ver_res = self
             .executor
-            .run_command(&exe, &["--version"], Duration::from_secs(4))
+            .run_command(&exe, &["--version"], Duration::from_secs(4), None, Some(&provider_env))
             .await;
         let version = if ver_res.exit_code == 0 {
             ver_res
@@ -703,7 +819,13 @@ impl AgentService {
             AgentProviderKind::Claude => {
                 let auth_res = self
                     .executor
-                    .run_command(&exe, &["auth", "status", "--json"], Duration::from_secs(5))
+                    .run_command(
+                        &exe,
+                        &["auth", "status", "--json"],
+                        Duration::from_secs(5),
+                        None,
+                        Some(&provider_env),
+                    )
                     .await;
                 if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&auth_res.stdout) {
                     if parsed.get("loggedIn").and_then(|v| v.as_bool()) == Some(true) {
@@ -760,7 +882,13 @@ impl AgentService {
             AgentProviderKind::Codex => {
                 let status_res = self
                     .executor
-                    .run_command(&exe, &["login", "status"], Duration::from_secs(5))
+                    .run_command(
+                        &exe,
+                        &["login", "status"],
+                        Duration::from_secs(5),
+                        None,
+                        Some(&provider_env),
+                    )
                     .await;
                 let output = format!("{}\n{}", status_res.stdout, status_res.stderr);
                 let trimmed = output.trim();
@@ -808,6 +936,22 @@ impl AgentService {
                 }
             }
             AgentProviderKind::Opencode => {
+                if !self.unsandboxed_agents_allowed() {
+                    return AgentProviderStatus {
+                        id: def.id,
+                        name: def.name.to_string(),
+                        installed: true,
+                        executable_path: Some(exe),
+                        version,
+                        authenticated: false,
+                        account_label: None,
+                        auth_method: None,
+                        login_command: def.login_command.to_string(),
+                        detail: Some(
+                            "Disabled by default for security because OpenCode cannot restrict filesystem or shell tools. Set MISSION_CONTROL_ALLOW_UNSANDBOXED_AGENTS=1 to enable it.".to_string(),
+                        ),
+                    };
+                }
                 let has_auth = Self::file_exists(
                     &self
                         .home_dir
@@ -852,6 +996,22 @@ impl AgentService {
                 }
             }
             AgentProviderKind::Gemini => {
+                if !self.unsandboxed_agents_allowed() {
+                    return AgentProviderStatus {
+                        id: def.id,
+                        name: def.name.to_string(),
+                        installed: true,
+                        executable_path: Some(exe),
+                        version,
+                        authenticated: false,
+                        account_label: None,
+                        auth_method: None,
+                        login_command: def.login_command.to_string(),
+                        detail: Some(
+                            "Disabled by default for security because Gemini CLI cannot restrict filesystem or shell tools. Set MISSION_CONTROL_ALLOW_UNSANDBOXED_AGENTS=1 to enable it.".to_string(),
+                        ),
+                    };
+                }
                 let has_auth = Self::file_exists(&self.home_dir.join(".gemini").join("oauth_creds.json"))
                     .await
                     || self.non_empty_env("GEMINI_API_KEY").is_some();
@@ -902,9 +1062,10 @@ impl AgentService {
     }
 
     async fn open_antigravity(&self, executable: &str, servers: Vec<serde_json::Value>) -> Result<antigravity::Session, String> {
+        let env = sanitized_agent_env(&self.env, Some(AgentProviderKind::Antigravity));
         antigravity::Session::open(
             executable,
-            &self.env,
+            &env,
             &self.base_dir.join("antigravity-workspace"),
             servers,
         ).await
@@ -1027,9 +1188,10 @@ impl AgentService {
             });
         });
 
+        let env = sanitized_agent_env(&self.env, Some(def.id));
         let handle = self
             .executor
-            .spawn_command(&exe, def.login_args, on_output, on_exit);
+            .spawn_command(&exe, def.login_args, None, Some(&env), on_output, on_exit);
         if let Some(entry) = self.sessions.lock().await.get_mut(&id) {
             entry.handle = Some(handle);
         }
@@ -1062,7 +1224,8 @@ impl AgentService {
             return (false, Some(format!("{} CLI is not installed.", def.name)));
         };
         if provider == AgentProviderKind::Antigravity {
-            let result = antigravity::Session::logout(&exe, &self.env, &self.base_dir.join("antigravity-workspace")).await;
+            let env = sanitized_agent_env(&self.env, Some(AgentProviderKind::Antigravity));
+            let result = antigravity::Session::logout(&exe, &env, &self.base_dir.join("antigravity-workspace")).await;
             return (result.is_ok(), result.err());
         }
         let Some(logout_args) = def.logout_args else {
@@ -1074,9 +1237,10 @@ impl AgentService {
                 )),
             );
         };
+        let env = sanitized_agent_env(&self.env, Some(def.id));
         let res = self
             .executor
-            .run_command(&exe, logout_args, Duration::from_secs(8))
+            .run_command(&exe, logout_args, Duration::from_secs(8), None, Some(&env))
             .await;
         if res.exit_code == 0 {
             (true, None)
@@ -1113,11 +1277,31 @@ impl AgentService {
             .iter()
             .find(|p| p.id == request.provider)
             .ok_or_else(|| format!("Unknown provider: {:?}", request.provider))?;
+        if matches!(def.id, AgentProviderKind::Opencode | AgentProviderKind::Gemini)
+            && !self.unsandboxed_agents_allowed()
+        {
+            return Err(format!(
+                "{} is disabled by default because its CLI cannot restrict filesystem or shell tools. Set MISSION_CONTROL_ALLOW_UNSANDBOXED_AGENTS=1 on the server to enable it.",
+                def.name
+            ));
+        }
         let exe = self
             .executor
             .resolve_executable(def.binaries)
             .await
             .ok_or_else(|| format!("{} CLI is not installed on this machine.", def.name))?;
+
+        let workspace_name = match def.id {
+            AgentProviderKind::Claude => "claude-workspace",
+            AgentProviderKind::Codex => "codex-workspace",
+            AgentProviderKind::Opencode => "opencode-workspace",
+            AgentProviderKind::Gemini => "gemini-workspace",
+            AgentProviderKind::Antigravity => "antigravity-workspace",
+        };
+        let workspace = self.base_dir.join(workspace_name);
+        tokio::fs::create_dir_all(&workspace)
+            .await
+            .map_err(|err| format!("Could not create the {} workspace: {err}", def.name))?;
 
         let system_prompt = observatory_prompt(request.rig_id.as_deref());
 
@@ -1128,12 +1312,13 @@ impl AgentService {
             );
             let mut args = match def.id {
                 AgentProviderKind::Codex => {
-                    let workspace = self.base_dir.join("codex-workspace");
-                    tokio::fs::create_dir_all(&workspace).await
-                        .map_err(|err| format!("Could not create the Codex workspace: {err}"))?;
                     vec![
                         "exec".into(),
                         "--skip-git-repo-check".into(),
+                        "--sandbox".into(),
+                        "read-only".into(),
+                        "-c".into(),
+                        r#"approval_policy="never""#.into(),
                         "--cd".into(),
                         workspace.to_string_lossy().into_owned(),
                     ]
@@ -1146,6 +1331,8 @@ impl AgentService {
             }
             if def.id == AgentProviderKind::Gemini {
                 args.push("-p".into());
+            } else {
+                args.push("--".into());
             }
             args.push(combined);
             return Ok(PromptInvocation {
@@ -1153,9 +1340,24 @@ impl AgentService {
                 provider_name: def.name,
                 exe,
                 args,
+                workspace,
                 mcp_file: None,
             });
         }
+
+        let resume_id = if let Some(id) = request
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !is_valid_session_id(id) || !self.known_sessions.lock().await.contains(id) {
+                return Err("Unknown or invalid agent session ID.".into());
+            }
+            Some(id.to_string())
+        } else {
+            None
+        };
 
         let token = (self.get_token)().await?;
         let server_url = (self.get_server_url)().trim_end_matches('/').to_string();
@@ -1173,11 +1375,16 @@ impl AgentService {
             }
         });
         let mcp_json = serde_json::to_string_pretty(&mcp_payload).map_err(|e| e.to_string())?;
-        tokio::fs::write(&mcp_file, mcp_json)
+        let mut mcp_opts = tokio::fs::OpenOptions::new();
+        mcp_opts.write(true).create_new(true);
+        #[cfg(unix)]
+        mcp_opts.mode(0o600);
+        let mut file = mcp_opts.open(&mcp_file).await.map_err(|e| e.to_string())?;
+        file.write_all(mcp_json.as_bytes())
             .await
             .map_err(|e| e.to_string())?;
 
-        let mut args: Vec<String> = vec!["-p".into(), prompt_text.into(), "--output-format".into()];
+        let mut args: Vec<String> = vec!["-p".into(), "--output-format".into()];
         if stream {
             // Partial messages carry text deltas and tool starts as they happen.
             args.extend(["stream-json", "--verbose", "--include-partial-messages"].map(String::from));
@@ -1186,7 +1393,13 @@ impl AgentService {
         }
         args.extend(
             [
-                "--mcp-config".to_string(),
+                "--tools".to_string(),
+                String::new(),
+                "--permission-mode".into(),
+                "dontAsk".into(),
+                "--setting-sources".into(),
+                String::new(),
+                "--mcp-config".into(),
                 mcp_file.to_string_lossy().to_string(),
                 "--strict-mcp-config".into(),
                 "--allowedTools".into(),
@@ -1195,22 +1408,19 @@ impl AgentService {
                 system_prompt,
             ],
         );
-        if let Some(id) = request
-            .session_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            args.extend(["--resume".to_string(), id.to_string()]);
+        if let Some(id) = resume_id {
+            args.extend(["--resume".to_string(), id]);
         }
         if let Some(model) = model {
             args.extend(["--model".into(), model.into()]);
         }
+        args.extend(["--".into(), prompt_text.into()]);
         Ok(PromptInvocation {
             provider: def.id,
             provider_name: def.name,
             exe,
             args,
+            workspace,
             mcp_file: Some(mcp_file),
         })
     }
@@ -1228,10 +1438,11 @@ impl AgentService {
             });
         }
         let inv = self.prepare_prompt(&request, false).await?;
+        let env = sanitized_agent_env(&self.env, Some(inv.provider));
         let arg_refs: Vec<&str> = inv.args.iter().map(String::as_str).collect();
         let result = self
             .executor
-            .run_command(&inv.exe, &arg_refs, PROMPT_TIMEOUT)
+            .run_command(&inv.exe, &arg_refs, PROMPT_TIMEOUT, Some(&inv.workspace), Some(&env))
             .await;
         if let Some(file) = &inv.mcp_file {
             let _ = tokio::fs::remove_file(file).await;
@@ -1247,6 +1458,11 @@ impl AgentService {
                     .get("session_id")
                     .and_then(|v| v.as_str())
                     .map(str::to_string);
+                if let Some(ref sid) = session_id {
+                    if is_valid_session_id(sid) {
+                        self.known_sessions.lock().await.insert(sid.clone());
+                    }
+                }
                 if let Some(r) = parsed.get("result").and_then(|v| v.as_str()) {
                     reply = r.to_string();
                 }
@@ -1289,12 +1505,16 @@ impl AgentService {
             return Ok(rx);
         }
         let inv = self.prepare_prompt(&request, true).await?;
+        let env = sanitized_agent_env(&self.env, Some(inv.provider));
+        let known_sessions = Arc::clone(&self.known_sessions);
         let (raw_tx, mut raw_rx) = mpsc::unbounded_channel::<RawOutput>();
         let (out_tx, err_tx, exit_tx) = (raw_tx.clone(), raw_tx.clone(), raw_tx);
         let arg_refs: Vec<&str> = inv.args.iter().map(String::as_str).collect();
         let handle = self.executor.spawn_streaming(
             &inv.exe,
             &arg_refs,
+            Some(&inv.workspace),
+            Some(&env),
             Arc::new(move |line| {
                 let _ = out_tx.send(RawOutput::Line(line));
             }),
@@ -1339,11 +1559,21 @@ impl AgentService {
                         Some(RawOutput::Stderr(chunk)) => parser.stderr(&chunk),
                         Some(RawOutput::Exit(code)) => {
                             let event = parser.finish(code, inv.provider_name, started.elapsed());
+                            if let AgentStreamEvent::Done { session_id: Some(ref sid), .. } = event {
+                                if inv.provider == AgentProviderKind::Claude && is_valid_session_id(sid) {
+                                    known_sessions.lock().await.insert(sid.clone());
+                                }
+                            }
                             let _ = tx.send(event).await;
                             break;
                         }
                         None => {
                             let event = parser.finish(None, inv.provider_name, started.elapsed());
+                            if let AgentStreamEvent::Done { session_id: Some(ref sid), .. } = event {
+                                if inv.provider == AgentProviderKind::Claude && is_valid_session_id(sid) {
+                                    known_sessions.lock().await.insert(sid.clone());
+                                }
+                            }
                             let _ = tx.send(event).await;
                             break;
                         }
@@ -1369,6 +1599,62 @@ impl AgentService {
                     Some(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
             }
         }
+        drop(guard);
+        cleanup_stale_mcp_files(&self.base_dir).await;
+    }
+}
+
+async fn cleanup_stale_mcp_files(base_dir: &Path) {
+    let Ok(mut entries) = tokio::fs::read_dir(base_dir).await else {
+        return;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with(".mcp-") && name.ends_with(".json") {
+            let _ = tokio::fs::remove_file(entry.path()).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod sandbox_tests {
+    use super::*;
+
+    #[test]
+    fn sanitized_agent_env_strips_secrets_and_other_providers() {
+        let mut raw = HashMap::new();
+        raw.insert("PATH".into(), "/usr/bin".into());
+        raw.insert("HOME".into(), "/home/astro".into());
+        raw.insert("ANTHROPIC_API_KEY".into(), "sk-ant-123".into());
+        raw.insert("OPENAI_API_KEY".into(), "sk-open-456".into());
+        raw.insert("GEMINI_API_KEY".into(), "gem-789".into());
+        raw.insert("GITHUB_TOKEN".into(), "ghp-secret".into());
+        raw.insert("AWS_SECRET_ACCESS_KEY".into(), "aws-secret".into());
+
+        let claude_env = sanitized_agent_env(&raw, Some(AgentProviderKind::Claude));
+        assert_eq!(claude_env.get("PATH").map(String::as_str), Some("/usr/bin"));
+        assert_eq!(claude_env.get("ANTHROPIC_API_KEY").map(String::as_str), Some("sk-ant-123"));
+        assert!(!claude_env.contains_key("OPENAI_API_KEY"));
+        assert!(!claude_env.contains_key("GEMINI_API_KEY"));
+        assert!(!claude_env.contains_key("GITHUB_TOKEN"));
+        assert!(!claude_env.contains_key("AWS_SECRET_ACCESS_KEY"));
+
+        let generic_env = sanitized_agent_env(&raw, None);
+        assert!(generic_env.contains_key("HOME"));
+        assert!(!generic_env.contains_key("ANTHROPIC_API_KEY"));
+        assert!(!generic_env.contains_key("GITHUB_TOKEN"));
+    }
+
+    #[test]
+    fn validates_agent_session_ids() {
+        assert!(is_valid_session_id("sess-1"));
+        assert!(is_valid_session_id("550e8400_e29b.41d4"));
+        assert!(!is_valid_session_id(""));
+        assert!(!is_valid_session_id("-leading-dash"));
+        assert!(!is_valid_session_id("bad/path"));
+        assert!(!is_valid_session_id("bad space"));
+        assert!(!is_valid_session_id(&"a".repeat(129)));
     }
 }
 

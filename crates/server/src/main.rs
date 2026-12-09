@@ -258,10 +258,12 @@ async fn run_cli() -> Result<(), String> {
         }
         Commands::Agents(args) => {
             let base_dir = args.base_dir.unwrap_or_else(default_server_dir);
-            let config = load_server_config(&base_dir).await?;
-            let fleet = Arc::new(Fleet::new(base_dir.clone(), config));
             let url = Arc::new(std::sync::RwLock::new(format!("http://127.0.0.1:{DEFAULT_PORT}")));
-            let agents = agent_service(base_dir.join("agents"), &fleet, url);
+            let agents = agent_service(
+                base_dir.join("agents"),
+                url,
+                mission_control_node::config::generate_node_token(),
+            );
             let providers = agents.list_providers().await;
             println!("{}", serde_json::to_string_pretty(&providers).map_err(|e| e.to_string())?);
             agents.dispose().await;

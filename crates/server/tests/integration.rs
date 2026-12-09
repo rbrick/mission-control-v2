@@ -2,6 +2,7 @@
 //! camera WebSocket), fleet MCP, agents, and forgetting a node.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -51,6 +52,8 @@ impl AgentExecutor for MockExecutor {
             Some("/usr/local/bin/claude".to_string())
         } else if candidates.contains(&"codex") {
             Some("/usr/local/bin/codex".to_string())
+        } else if candidates.contains(&"gemini") {
+            Some("/usr/local/bin/gemini".to_string())
         } else {
             None
         }
@@ -61,6 +64,8 @@ impl AgentExecutor for MockExecutor {
         _executable: &str,
         args: &[&str],
         _timeout: Duration,
+        cwd: Option<&Path>,
+        _env: Option<&HashMap<String, String>>,
     ) -> AgentCommandResult {
         if args.first() == Some(&"--version") {
             return AgentCommandResult {
@@ -83,6 +88,13 @@ impl AgentExecutor for MockExecutor {
             };
         }
         if args.first() == Some(&"-p") {
+            let workspace = cwd.expect("claude prompt must set isolated cwd");
+            assert!(workspace.ends_with("claude-workspace") && workspace.is_dir());
+            assert!(args.windows(2).any(|w| w == ["--tools", ""]));
+            assert!(args.windows(2).any(|w| w == ["--permission-mode", "dontAsk"]));
+            assert!(args.windows(2).any(|w| w == ["--setting-sources", ""]));
+            assert!(args.contains(&"--strict-mcp-config"));
+            assert_eq!(args.get(args.len() - 2), Some(&"--"));
             return AgentCommandResult {
                 stdout: json!({ "result": "M42 is currently at 48 deg altitude." }).to_string(),
                 stderr: String::new(),
@@ -90,9 +102,15 @@ impl AgentExecutor for MockExecutor {
             };
         }
         if args.first() == Some(&"exec") {
-            assert_eq!(args.get(1..3), Some(&["--skip-git-repo-check", "--cd"][..]));
-            let workspace = std::path::Path::new(args[3]);
+            let workspace = cwd.expect("codex prompt must set isolated cwd");
             assert!(workspace.ends_with("codex-workspace") && workspace.is_dir());
+            assert!(args.contains(&"--skip-git-repo-check"));
+            assert!(args.windows(2).any(|w| w == ["--sandbox", "read-only"]));
+            assert!(args.windows(2).any(|w| w == ["-c", r#"approval_policy="never""#]));
+            assert!(args
+                .windows(2)
+                .any(|w| w == ["--cd", workspace.to_string_lossy().as_ref()]));
+            assert_eq!(args.get(args.len() - 2), Some(&"--"));
             assert!(args.last().unwrap().contains("How high is M42?"));
             return AgentCommandResult {
                 stdout: "M42 is currently at 48 deg altitude.".to_string(),
@@ -111,6 +129,8 @@ impl AgentExecutor for MockExecutor {
         &self,
         _executable: &str,
         _args: &[&str],
+        _cwd: Option<&Path>,
+        _env: Option<&HashMap<String, String>>,
         on_output: Arc<dyn Fn(String) + Send + Sync>,
         on_exit: Arc<dyn Fn(Option<i32>) + Send + Sync>,
     ) -> Box<dyn AgentProcessHandle> {
@@ -125,12 +145,20 @@ impl AgentExecutor for MockExecutor {
         &self,
         _executable: &str,
         args: &[&str],
+        cwd: Option<&Path>,
+        _env: Option<&HashMap<String, String>>,
         on_stdout_line: Arc<dyn Fn(String) + Send + Sync>,
         _on_stderr: Arc<dyn Fn(String) + Send + Sync>,
         on_exit: Arc<dyn Fn(Option<i32>) + Send + Sync>,
     ) -> Box<dyn AgentProcessHandle> {
+        let workspace = cwd.expect("streaming prompt must set isolated cwd");
+        assert!(workspace.ends_with("claude-workspace") && workspace.is_dir());
         assert!(args.contains(&"stream-json"), "streaming asks Claude for stream-json");
+        assert!(args.windows(2).any(|w| w == ["--tools", ""]));
+        assert!(args.windows(2).any(|w| w == ["--permission-mode", "dontAsk"]));
+        assert!(args.windows(2).any(|w| w == ["--setting-sources", ""]));
         assert!(args.windows(2).any(|pair| pair == ["--model", "haiku"]));
+        assert_eq!(args.get(args.len() - 2), Some(&"--"));
         let lines = [
             json!({ "type": "system", "subtype": "init" }),
             json!({ "type": "stream_event", "event": { "type": "content_block_delta", "delta": { "type": "text_delta", "text": "Checking " } } }),
@@ -194,10 +222,11 @@ async fn pairs_nodes_relays_rigs_and_runs_agents_across_the_fleet() {
     let url_holder = Arc::new(std::sync::RwLock::new(String::new()));
     let url_getter = Arc::clone(&url_holder);
     let get_server_url: GetServerUrlFn = Arc::new(move || url_getter.read().unwrap().clone());
-    let token_fleet = Arc::clone(&fleet);
+    let mcp_internal_token = mission_control_node::config::generate_node_token();
+    let mcp_token_for_agents = mcp_internal_token.clone();
     let get_token: GetTokenFn = Arc::new(move || {
-        let fleet = Arc::clone(&token_fleet);
-        Box::pin(async move { Ok(fleet.token().await) })
+        let token = mcp_token_for_agents.clone();
+        Box::pin(async move { Ok(token) })
     });
     let login_callbacks: Arc<Mutex<Option<CallbackPair>>> = Arc::new(Mutex::new(None));
     let agents = Arc::new(AgentService::with_executor(
@@ -211,6 +240,7 @@ async fn pairs_nodes_relays_rigs_and_runs_agents_across_the_fleet() {
     let mut started = start_server(ServerOptions {
         fleet: Arc::clone(&fleet),
         agents: Some(Arc::clone(&agents)),
+        mcp_internal_token: Some(mcp_internal_token.clone()),
         port: 0,
         host: "127.0.0.1".into(),
         web_dir: None,
@@ -339,6 +369,24 @@ async fn pairs_nodes_relays_rigs_and_runs_agents_across_the_fleet() {
     let unknown = mcp_call(&client, &mcp, &auth, "mc_observatory_status", json!({ "rig": "nope/east" })).await;
     assert!(unknown["error"].as_str().unwrap().contains("mc_fleet_rigs"));
 
+    // 5b. Internal MCP token is valid only on /mcp, never on fleet/admin APIs.
+    let mcp_auth = format!("Bearer {mcp_internal_token}");
+    let internal_mcp_ok = client
+        .post(&mcp)
+        .header("authorization", &mcp_auth)
+        .json(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(internal_mcp_ok.status(), StatusCode::OK);
+    let internal_nodes_denied = client
+        .get(format!("{}/api/nodes", started.url))
+        .header("authorization", &mcp_auth)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(internal_nodes_denied.status(), StatusCode::UNAUTHORIZED);
+
     // 6. Agents endpoints: providers, login URL streaming, prompt
     let providers_res: Value = client
         .get(format!("{}/api/agents/providers", started.url))
@@ -432,6 +480,25 @@ async fn pairs_nodes_relays_rigs_and_runs_agents_across_the_fleet() {
         .unwrap();
     assert!(prompt_res["reply"].as_str().unwrap().contains("48 deg"));
 
+    // Unknown/forged --resume session IDs are refused, and unsandboxed harnesses are disabled by default.
+    let forged_resume = client
+        .post(format!("{}/api/agents/prompt", started.url))
+        .header("authorization", &auth_header)
+        .json(&json!({ "provider": "claude", "prompt": "hi", "sessionId": "forged-session" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(forged_resume.status(), StatusCode::BAD_REQUEST);
+
+    let disabled_gemini = client
+        .post(format!("{}/api/agents/prompt", started.url))
+        .header("authorization", &auth_header)
+        .json(&json!({ "provider": "gemini", "prompt": "hi" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(disabled_gemini.status(), StatusCode::BAD_REQUEST);
+
     let codex_prompt: Value = client
         .post(format!("{}/api/agents/prompt", started.url))
         .header("authorization", &auth_header)
@@ -473,6 +540,16 @@ async fn pairs_nodes_relays_rigs_and_runs_agents_across_the_fleet() {
             json!({ "type": "done", "reply": "M42 is at 48 deg.", "sessionId": "sess-1", "durationMs": events[3]["durationMs"] }),
         ]
     );
+
+    // Resuming the Claude session learned from the streaming turn succeeds.
+    let resumed_prompt = client
+        .post(format!("{}/api/agents/prompt", started.url))
+        .header("authorization", &auth_header)
+        .json(&json!({ "provider": "claude", "prompt": "Continue", "sessionId": "sess-1" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resumed_prompt.status(), StatusCode::OK);
 
     // 7. Forgetting the node removes it and its relay.
     let forgot = client

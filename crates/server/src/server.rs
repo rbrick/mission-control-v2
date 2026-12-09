@@ -37,6 +37,7 @@ const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub struct ServerOptions {
     pub fleet: Arc<Fleet>,
     pub agents: Option<Arc<AgentService>>,
+    pub mcp_internal_token: Option<String>,
     pub port: u16,
     pub host: String,
     pub web_dir: Option<PathBuf>,
@@ -64,13 +65,26 @@ impl StartedServer {
 struct AppState {
     fleet: Arc<Fleet>,
     agents: Option<Arc<AgentService>>,
+    mcp_internal_token: Option<String>,
     web_dir: Option<PathBuf>,
     embedded_web: bool,
 }
 
-async fn is_authorized(state: &AppState, headers: &HeaderMap, params: &HashMap<String, String>) -> bool {
-    let token = state.fleet.token().await;
+async fn is_authorized(
+    state: &AppState,
+    path: &str,
+    headers: &HeaderMap,
+    params: &HashMap<String, String>,
+) -> bool {
     let auth_header = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
+    if path == "/mcp" {
+        if let Some(mcp_token) = state.mcp_internal_token.as_deref() {
+            if is_valid_bearer_token(mcp_token, auth_header) {
+                return true;
+            }
+        }
+    }
+    let token = state.fleet.token().await;
     let query_token = params
         .get("token")
         .or_else(|| params.get("wsTicket"))
@@ -84,7 +98,7 @@ async fn require_auth_middleware(
     req: Request,
     next: Next,
 ) -> Response {
-    if is_authorized(&state, req.headers(), &params).await {
+    if is_authorized(&state, req.uri().path(), req.headers(), &params).await {
         next.run(req).await
     } else {
         json_error(StatusCode::UNAUTHORIZED, "unauthorized", "Valid bearer token required.")
@@ -184,7 +198,7 @@ async fn fallback_handler(
             return resp;
         }
     }
-    if is_authorized(&state, &headers, &params).await {
+    if is_authorized(&state, "", &headers, &params).await {
         json_error(StatusCode::NOT_FOUND, "not_found", format!("{method} {pathname} not found."))
     } else {
         json_error(StatusCode::UNAUTHORIZED, "unauthorized", "Valid bearer token required.")
@@ -473,6 +487,7 @@ pub async fn start_server(opts: ServerOptions) -> Result<StartedServer, String> 
     let state = AppState {
         fleet: opts.fleet,
         agents: opts.agents,
+        mcp_internal_token: opts.mcp_internal_token,
         web_dir: opts.web_dir,
         embedded_web: !crate::EMBEDDED_WEB_ASSETS.is_empty(),
     };

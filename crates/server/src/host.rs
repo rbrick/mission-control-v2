@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use mission_control_node::config::generate_node_token;
 use mission_control_node::discovery::{build_connect_urls, ConnectUrls};
 
 use crate::agents::{AgentService, GetServerUrlFn, GetTokenFn};
@@ -42,15 +43,14 @@ impl HostedServer {
 
 pub fn agent_service(
     base_dir: PathBuf,
-    fleet: &Arc<Fleet>,
     url: Arc<std::sync::RwLock<String>>,
+    mcp_token: String,
 ) -> AgentService {
     let get_server_url: GetServerUrlFn =
         Arc::new(move || url.read().map(|u| u.clone()).unwrap_or_default());
-    let fleet = Arc::clone(fleet);
     let get_token: GetTokenFn = Arc::new(move || {
-        let fleet = Arc::clone(&fleet);
-        Box::pin(async move { Ok(fleet.token().await) })
+        let token = mcp_token.clone();
+        Box::pin(async move { Ok(token) })
     });
     AgentService::new(base_dir, get_server_url, get_token)
 }
@@ -61,12 +61,18 @@ pub async fn host(opts: HostOptions) -> Result<HostedServer, String> {
     let node_count = config.nodes.len();
     let fleet = Arc::new(Fleet::new(opts.base_dir.clone(), config));
 
-    // Agents reach the fleet MCP at the address the server ends up bound to.
+    // Agents reach the fleet MCP at the address the server ends up bound to using a scoped internal token.
     let own_url = Arc::new(std::sync::RwLock::new(String::new()));
-    let agents = Arc::new(agent_service(opts.base_dir.join("agents"), &fleet, Arc::clone(&own_url)));
+    let mcp_internal_token = generate_node_token();
+    let agents = Arc::new(agent_service(
+        opts.base_dir.join("agents"),
+        Arc::clone(&own_url),
+        mcp_internal_token.clone(),
+    ));
     let started = start_server(ServerOptions {
         fleet: Arc::clone(&fleet),
         agents: Some(Arc::clone(&agents)),
+        mcp_internal_token: Some(mcp_internal_token),
         port: opts.port,
         host: opts.host.clone(),
         web_dir: opts.web_dir,

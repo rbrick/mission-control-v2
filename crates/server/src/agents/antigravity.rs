@@ -28,6 +28,7 @@ impl Session {
         let cwd = tokio::fs::canonicalize(cwd).await.map_err(|err| err.to_string())?;
         let mut command = Command::new(executable);
         command.args(["acp", "--stdio"])
+            .env_clear()
             .envs(env)
             .current_dir(&cwd)
             .stdin(Stdio::piped())
