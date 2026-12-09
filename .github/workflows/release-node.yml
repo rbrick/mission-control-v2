@@ -149,15 +149,7 @@ jobs:
         shell: bash
         env:
           RELEASE_VERSION: ${{ needs.prepare-and-web.outputs.version }}
-        run: |
-          node -e '
-            const fs = require("fs");
-            for (const p of ["crates/node/Cargo.toml", "crates/server/Cargo.toml"]) {
-              const src = fs.readFileSync(p, "utf8");
-              const out = src.replace(/^version\s*=\s*"[^"]+"/m, `version = "${process.env.RELEASE_VERSION}"`);
-              fs.writeFileSync(p, out, "utf8");
-            }
-          '
+        run: node scripts/stamp-version.mjs "$RELEASE_VERSION"
 
       - name: Install Linux ARM64 cross-linker
         if: matrix.cross_arm64
@@ -201,6 +193,100 @@ jobs:
           path: |
             dist-release/mission-control-node-${{ matrix.slug }}*
             dist-release/mission-control-server-${{ matrix.slug }}*
+
+  build-desktop:
+    needs: prepare-and-web
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            slug: linux-x64
+            bundles: deb,appimage
+          - os: windows-latest
+            slug: windows-x64
+            bundles: nsis
+          - os: macos-latest
+            slug: macos-arm64
+            bundles: dmg
+    runs-on: ${{ matrix.os }}
+    env:
+      MISSION_CONTROL_EMBED_WEB: "1"
+      MISSION_CONTROL_WEB_DIST: ${{ github.workspace }}/apps/app/dist
+      APPIMAGE_EXTRACT_AND_RUN: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+          shared-key: desktop-${{ matrix.slug }}
+
+      - name: Install Linux WebView libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf libfuse2 file
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Download built web UI artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: apps/app/dist
+
+      - name: Stamp desktop version
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.prepare-and-web.outputs.version }}
+        run: node scripts/stamp-version.mjs "$RELEASE_VERSION"
+
+      - name: Build desktop app (${{ matrix.slug }})
+        run: pnpm --filter @mission-control/desktop tauri build --bundles ${{ matrix.bundles }}
+
+      - name: Collect desktop installers
+        shell: bash
+        run: |
+          set -euo pipefail
+          out=dist-release
+          mkdir -p "$out"
+          bundle=apps/desktop/src-tauri/target/release/bundle
+          name=mission-control-desktop-${{ matrix.slug }}
+          case "${{ matrix.slug }}" in
+            linux-x64)
+              cp "$bundle"/deb/*.deb "$out/$name.deb"
+              cp "$bundle"/appimage/*.AppImage "$out/$name.AppImage"
+              ;;
+            windows-x64)
+              cp "$bundle"/nsis/*-setup.exe "$out/$name-setup.exe"
+              ;;
+            macos-arm64)
+              cp "$bundle"/dmg/*.dmg "$out/$name.dmg"
+              ;;
+          esac
+          ls -lh "$out"
+
+      - name: Upload desktop installers (${{ matrix.slug }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-desktop-${{ matrix.slug }}
+          path: dist-release/mission-control-desktop-*
 
   build-android:
     needs: prepare-and-web
@@ -268,8 +354,8 @@ jobs:
           path: dist-release/mission-control-android-arm64.apk
 
   publish-release:
-    needs: [prepare-and-web, build-rust, build-android]
-    # The Android APK is a bonus: a failed mobile build must not hold back the release.
+    needs: [prepare-and-web, build-rust, build-desktop, build-android]
+    # Desktop and Android builds are extras: a failed one must not hold back the server and node.
     if: ${{ !cancelled() && needs.build-rust.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
@@ -300,7 +386,10 @@ jobs:
           cat <<EOF > release-notes.md
           Automated release of **Mission Control** (commit \`$SHORT_SHA\`).
 
-          Run the **server** on your desktop or homelab and open the link it prints. Run a **rig node** on each rig PC and pair it from the app (Rigs → Pair rig PC).
+          Install the **desktop app** (or run the **server** on a homelab) and open it. Run a **rig node** on each rig PC and pair it from the app (Fleet → Pair a rig PC).
+
+          ### Desktop app
+          - **\`mission-control-desktop-windows-x64-setup.exe\`**, **\`mission-control-desktop-macos-arm64.dmg\`**, **\`mission-control-desktop-linux-x64.{AppImage,deb}\`** — the full app. On first launch pick **Run it here** to host Mission Control on that computer (rig PCs, your phone and the AI assistant connect to it), or paste the link of a server running elsewhere. Builds are unsigned: on macOS right-click → Open the first time; on Windows choose More info → Run anyway.
 
           ### Mission Control server
           - **\`mission-control-server-{windows-x64.zip,linux-x64.tar.gz,linux-arm64.tar.gz,macos-arm64.tar.gz}\`** — single binary with the embedded web UI; extract and run \`start-server.cmd\` / \`./start-server.sh\` (or the bare \`mission-control-server-*\` executables).

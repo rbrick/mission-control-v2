@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Mission Control</title>
+<style>
+  :root { color-scheme: dark; --bg: #09090b; --card: #111114; --border: #27272a; --text: #fafafa; --muted: #a1a1aa; --accent: #818cf8; --bad: #f87171; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; display: grid; place-items: center; padding: 24px 16px; }
+  main { width: 100%; max-width: 520px; display: grid; gap: 20px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; }
+  .brand i { width: 24px; height: 24px; border-radius: 6px; background: var(--accent); display: inline-block; }
+  h1 { margin: 0; font-size: 24px; letter-spacing: -0.01em; }
+  p { margin: 0; color: var(--muted); }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 18px; display: grid; gap: 12px; }
+  .card h2 { margin: 0; font-size: 15px; }
+  button { font: inherit; font-weight: 600; border-radius: 8px; border: 1px solid var(--border); background: transparent; color: var(--text); padding: 8px 14px; cursor: pointer; justify-self: start; }
+  button.primary { background: var(--text); color: #18181b; border-color: var(--text); }
+  button:disabled { opacity: .5; cursor: default; }
+  input { font: inherit; width: 100%; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text); padding: 9px 12px; }
+  input:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .row { display: flex; gap: 8px; }
+  .error { color: var(--bad); }
+  .link { display: flex; gap: 8px; align-items: center; }
+  .link code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted); background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+  .label { font-size: 12px; color: var(--muted); min-width: 64px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <div class="brand"><i></i>Mission Control</div>
+
+  <section id="starting" hidden>
+    <h1>Starting Mission Control…</h1>
+  </section>
+
+  <section id="hosting" class="card" hidden>
+    <h2>This computer is running Mission Control</h2>
+    <p>Rig PCs pair with it, and your phone or another computer can open it with one of these links:</p>
+    <div id="links"></div>
+    <button class="primary" id="open">Open Mission Control</button>
+  </section>
+
+  <div id="choose" style="display:grid;gap:20px">
+    <div style="display:grid;gap:6px">
+      <h1 id="title">Where does Mission Control run?</h1>
+      <p>Pick once; you can change it later from the Connection menu.</p>
+    </div>
+    <section class="card">
+      <h2>On this computer</h2>
+      <p>Best when this is the computer that stays on. Your rig PCs, phone and AI assistant connect to it.</p>
+      <button class="primary" id="host">Run it here</button>
+    </section>
+    <section class="card">
+      <h2>On another computer</h2>
+      <p>Paste the link your Mission Control server shows (it starts with http://).</p>
+      <div class="row">
+        <input id="link" placeholder="http://homelab:3780/#token=…" autocomplete="off" spellcheck="false" />
+        <button id="connect">Connect</button>
+      </div>
+    </section>
+  </div>
+  <p id="error" class="error" hidden></p>
+</main>
+<script>
+  const invoke = window.__TAURI__.core.invoke;
+  const $ = (id) => document.getElementById(id);
+
+  function showError(message) {
+    $("error").textContent = message || "";
+    $("error").hidden = !message;
+  }
+
+  async function render() {
+    const state = await invoke("launcher_state");
+    showError(state.error);
+    const hosting = state.connection.mode === "host" && !state.starting && state.appUrl;
+    $("starting").hidden = !state.starting;
+    $("hosting").hidden = !hosting;
+    $("choose").hidden = state.starting;
+    $("title").textContent = hosting ? "Change where it runs" : "Where does Mission Control run?";
+    $("links").replaceChildren(
+      ...state.links.map((link) => {
+        const row = document.createElement("div");
+        row.className = "link";
+        row.innerHTML = '<span class="label"></span><code></code><button>Copy</button>';
+        row.querySelector(".label").textContent = link.label;
+        row.querySelector("code").textContent = link.url;
+        row.querySelector("button").onclick = async (e) => {
+          await navigator.clipboard.writeText(link.url);
+          e.target.textContent = "Copied";
+        };
+        return row;
+      }),
+    );
+    if (state.links.length === 0 && hosting) {
+      $("links").textContent = "No network address found; only this computer can open it.";
+    }
+    if (state.starting) setTimeout(render, 500);
+  }
+
+  $("host").onclick = async () => {
+    showError("");
+    $("host").disabled = true;
+    const poll = setInterval(render, 400);
+    try { await invoke("host_here"); } finally { clearInterval(poll); $("host").disabled = false; render(); }
+  };
+  $("connect").onclick = async () => {
+    showError("");
+    try { await invoke("connect_to", { link: $("link").value }); } catch (e) { showError(String(e)); }
+  };
+  $("link").onkeydown = (e) => { if (e.key === "Enter") $("connect").click(); };
+  $("open").onclick = () => invoke("open_app").catch((e) => showError(String(e)));
+  render();
+</script>
+</body>
+</html>

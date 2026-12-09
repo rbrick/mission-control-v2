@@ -1,0 +1,30 @@
+[package]
+name = "mission-control-desktop"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Mission Control for Windows, macOS and Linux: hosts the server on this computer or connects to one"
+
+# Kept out of the root workspace so `cargo test --workspace` doesn't need WebKitGTK.
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+mission-control-node = { path = "../../../crates/node" }
+mission-control-server = { path = "../../../crates/server" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tokio = { version = "1", features = ["full"] }
+
+[profile.release]
+lto = "thin"
+opt-level = "s"
+strip = true
+
+[features]
+# Serve the bundled launcher page rather than a dev server; `tauri dev` turns it off.
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]

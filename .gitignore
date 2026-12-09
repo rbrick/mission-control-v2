@@ -12,3 +12,4 @@ web-build
 uniwind-types.d.ts
 /target
 target/
+apps/desktop/src-tauri/gen

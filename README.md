@@ -8,10 +8,11 @@ Mission Control has two servers and one app:
 
 - **Rig node** (`crates/node`, `mission-control-node`, port `3790`) — runs on each rig PC. It's a thin layer between that PC's observatory software (**NINA Advanced API v2**, **ASCOM Alpaca REST v1**, **INDI XML-over-TCP**) and the network: zero-config discovery, rig status and control, deep-sky catalog & night planner, the RTSP/RTP H.264 pier camera stream, and per-rig MCP tools. It has no web UI.
 - **Mission Control server** (`crates/server`, `mission-control-server`, port `3780`) — runs on your desktop or homelab. It owns auth, pairs with your rig nodes and relays the app's requests to them, runs agent CLIs (Claude, Codex, OpenCode, Gemini) with fleet-wide MCP tools, and serves the embedded web UI.
-- **App** (`apps/app`, `@mission-control/app`) — Expo / React Native for **Web, iOS, and Android** (Tailwind CSS v4 via Uniwind, shadcn/ui components). Every client connects to the Mission Control server only; the header lists every rig on every paired rig PC.
+- **App** (`apps/app`, `@mission-control/app`) — Expo / React Native for **Web, iOS, and Android** (Tailwind CSS v4 via Uniwind, shadcn/ui components). Every client connects to the Mission Control server only. It opens on the fleet (every rig on every paired rig PC); each rig has its own page, and the assistant opens beside whatever you're looking at.
+- **Desktop app** (`apps/desktop`, Tauri) — Windows, macOS and Linux. It either runs the Mission Control server in-process ("Run it here") and shows its web UI, or opens a server running elsewhere. The Connection menu switches between the two and shows the links other devices use.
 - **`packages/protocol`** (`@mission-control/protocol`) — shared TypeScript/Effect Schemas, fMP4 muxer, camera WebSocket helper, and the typed server and rig clients.
 
-Setup is two steps: run `mission-control-server` and open the link it prints, then in the app choose **Pair rig PC** and paste the link from `mission-control-node pair` on each rig PC (or run `mission-control-server add-node <link>`).
+Setup is two steps: open the desktop app and choose **Run it here** (or run `mission-control-server` and open the link it prints), then choose **Pair a rig PC** and paste the link from `mission-control-node pair` on each rig PC (or run `mission-control-server add-node <link>`).
 
 ## Install
 
@@ -19,8 +20,9 @@ Setup is two steps: run `mission-control-server` and open the link it prints, th
 
 GitHub Actions builds and publishes every push to `main` and `v*` tag to [GitHub Releases](https://github.com/rbrick/mission-control-v2/releases/latest):
 
+- **Desktop app:** `mission-control-desktop-windows-x64-setup.exe`, `mission-control-desktop-macos-arm64.dmg`, `mission-control-desktop-linux-x64.{AppImage,deb}`. Builds are unsigned: on macOS right-click → **Open** the first time; on Windows choose **More info → Run anyway**.
 - **Mission Control server:** `mission-control-server-{windows-x64.zip,linux-x64.tar.gz,linux-arm64.tar.gz,macos-arm64.tar.gz}` (or the bare executables). Extract and run `start-server.cmd` / `./start-server.sh`; it prints a one-click `#token=` link for this computer, your LAN and Tailscale.
-- **Rig node on Windows:** download `mission-control-node-windows-x64.exe` and double-click it. It installs itself to `%LOCALAPPDATA%ProgramsMission Control Node`, finds your rigs, starts at sign-in with a tray icon and opens the pairing page. The tray icon turns green once your Mission Control server is in touch; its menu copies the pairing link, rescans for rigs and toggles start at sign-in. Remove it from **Settings → Apps**. `mission-control-node-windows-x64.msi` does the same install for scripted deployment.
+- **Rig node on Windows:** download `mission-control-node-windows-x64.exe` and double-click it. It installs itself to `%LOCALAPPDATA%\Programs\Mission Control Node`, finds your rigs, starts at sign-in with a tray icon and opens the pairing page. The tray icon turns green once your Mission Control server is in touch; its menu copies the pairing link, rescans for rigs and toggles start at sign-in. Remove it from **Settings → Apps**. `mission-control-node-windows-x64.msi` does the same install for scripted deployment.
 - **Rig node, archives:** `mission-control-node-{windows-x64.zip,linux-x64.tar.gz,linux-arm64.tar.gz,macos-arm64.tar.gz}` — extract and run `start-node.cmd` / `./start-node.sh`.
 - **Android app:** `mission-control-android-arm64.apk` — sideload it, then paste your server's link into the connect screen. (iOS builds aren't published yet.)
 
@@ -79,6 +81,7 @@ pnpm run dev:node       # Build and run the rig node from source
 pnpm run dev:server     # Build and run the server, serving apps/app/dist
 pnpm run dev:web        # Expo Web dev server
 pnpm run dev:app        # Expo Go / Dev Client (iOS & Android)
+pnpm run dev:desktop    # Tauri desktop app (Linux needs the WebKitGTK 4.1 dev packages)
 pnpm run build          # Rig node + server with the embedded web UI
 pnpm run package:node   # Package the rig node bundle in dist-release/
 pnpm run package:server # Package the server bundle (exports the web UI first)

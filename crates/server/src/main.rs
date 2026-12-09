@@ -5,13 +5,10 @@ use std::sync::Arc;
 use clap::{Args, Parser, Subcommand};
 
 use mission_control_node::discovery::{build_connect_urls, ConnectUrls};
-use mission_control_server::agents::{AgentService, GetServerUrlFn, GetTokenFn};
 use mission_control_server::config::{default_server_dir, load_server_config, rotate_server_token};
 use mission_control_server::fleet::Fleet;
-use mission_control_server::server::{start_server, ServerOptions};
+use mission_control_server::host::{agent_service, host, HostOptions, DEFAULT_PORT};
 use mission_control_server::EMBEDDED_WEB_ASSETS;
-
-const DEFAULT_PORT: u16 = 3780;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -182,21 +179,6 @@ async fn wait_for_shutdown_signal() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
-fn agent_service(
-    base_dir: PathBuf,
-    fleet: &Arc<Fleet>,
-    url: Arc<std::sync::RwLock<String>>,
-) -> AgentService {
-    let get_server_url: GetServerUrlFn =
-        Arc::new(move || url.read().map(|u| u.clone()).unwrap_or_default());
-    let fleet = Arc::clone(fleet);
-    let get_token: GetTokenFn = Arc::new(move || {
-        let fleet = Arc::clone(&fleet);
-        Box::pin(async move { Ok(fleet.token().await) })
-    });
-    AgentService::new(base_dir, get_server_url, get_token)
-}
-
 async fn run_serve(args: ServeArgs) -> Result<(), String> {
     let base_dir = args.base_dir.unwrap_or_else(default_server_dir);
     let web_dir = match args.web_dir {
@@ -204,30 +186,17 @@ async fn run_serve(args: ServeArgs) -> Result<(), String> {
         None if !EMBEDDED_WEB_ASSETS.is_empty() => None,
         None => resolve_default_web_dir().await,
     };
-    let config = load_server_config(&base_dir).await?;
-    let token = config.token.clone();
-    let node_count = config.nodes.len();
-    let fleet = Arc::new(Fleet::new(base_dir.clone(), config));
-
-    // Agents reach the fleet MCP at the address the server ends up bound to.
-    let own_url = Arc::new(std::sync::RwLock::new(String::new()));
-    let agents = Arc::new(agent_service(base_dir.join("agents"), &fleet, Arc::clone(&own_url)));
-    let mut started = start_server(ServerOptions {
-        fleet: Arc::clone(&fleet),
-        agents: Some(Arc::clone(&agents)),
+    let hosted = host(HostOptions {
         port: args.port,
         host: args.host.clone(),
+        base_dir: base_dir.clone(),
         web_dir: web_dir.clone(),
     })
     .await?;
-    if let Ok(mut url) = own_url.write() {
-        url.clone_from(&started.url);
-    }
 
-    let urls = build_connect_urls(started.port, &args.host, &token);
     println!(
         "Mission Control server listening on {} (dir: {})",
-        started.url,
+        hosted.url,
         base_dir.display()
     );
     match (&web_dir, EMBEDDED_WEB_ASSETS.is_empty()) {
@@ -235,29 +204,17 @@ async fn run_serve(args: ServeArgs) -> Result<(), String> {
         (None, false) => println!("Serving web app from: embedded binary"),
         (None, true) => println!("No web app found; clients can still connect from the mobile or desktop app."),
     }
-    print_client_links(&urls, &token);
+    print_client_links(&hosted.links, &hosted.token);
     println!(
-        "Rig PCs paired:  {node_count} (pair more from the app under Rigs, or with `mission-control-server add-node <link>`)"
+        "Rig PCs paired:  {} (pair more from the app under Rigs, or with `mission-control-server add-node <link>`)",
+        hosted.node_count
     );
     if args.open {
-        open_url_in_browser(&urls.local_url);
+        open_url_in_browser(&hosted.links.local_url);
     }
 
-    // Check in with every rig PC even when no app is open, so each node's tray shows it is paired.
-    let heartbeat = tokio::spawn({
-        let fleet = Arc::clone(&fleet);
-        async move {
-            loop {
-                fleet.list().await;
-                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
-            }
-        }
-    });
-
     wait_for_shutdown_signal().await;
-    heartbeat.abort();
-    agents.dispose().await;
-    started.close().await;
+    hosted.stop().await;
     Ok(())
 }
 

@@ -1,6 +1,7 @@
 pub mod agents;
 pub mod config;
 pub mod fleet;
+pub mod host;
 pub mod mcp;
 pub mod proxy;
 pub mod server;
