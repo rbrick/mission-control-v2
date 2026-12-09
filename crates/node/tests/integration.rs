@@ -20,19 +20,23 @@ use mission_control_node::service::RigService;
 struct MockNinaRig {
     port: u16,
     safe: Arc<AtomicBool>,
+    safety_connected: Arc<AtomicBool>,
     _commands: Arc<Mutex<Vec<String>>>,
 }
 
 async fn start_mock_nina(name: &'static str, filters: Vec<&'static str>) -> MockNinaRig {
     let safe = Arc::new(AtomicBool::new(true));
+    let safety_connected = Arc::new(AtomicBool::new(true));
     let commands = Arc::new(Mutex::new(Vec::new()));
     let safe_clone = Arc::clone(&safe);
+    let safety_conn_clone = Arc::clone(&safety_connected);
     let cmds_clone = Arc::clone(&commands);
 
     let app = Router::new().route(
         "/v2/api/{*rest}",
         any(move |req: Request| {
             let safe = Arc::clone(&safe_clone);
+            let safety_connected = Arc::clone(&safety_conn_clone);
             let commands = Arc::clone(&cmds_clone);
             let filters = filters.clone();
             async move {
@@ -82,7 +86,7 @@ async fn start_mock_nina(name: &'static str, filters: Vec<&'static str>) -> Mock
                         }))
                     }
                     "/equipment/safetymonitor/info" => ok(json!({
-                        "Connected": true,
+                        "Connected": safety_connected.load(Ordering::Relaxed),
                         "Name": "Safety",
                         "IsSafe": safe.load(Ordering::Relaxed)
                     })),
@@ -120,6 +124,7 @@ async fn start_mock_nina(name: &'static str, filters: Vec<&'static str>) -> Mock
     MockNinaRig {
         port,
         safe,
+        safety_connected,
         _commands: commands,
     }
 }
@@ -632,6 +637,87 @@ async fn serves_multi_provider_rigs_mcp_and_ws_auth() {
         .as_str()
         .unwrap()
         .contains("safety monitor"));
+
+    // 5a-security. Fail-closed safety monitor blocks unpark, slew, dome open while permitting park/close.
+    let unsafe_unpark = client
+        .post(format!("{}/api/observatory/mount?rig=nina-1", started.url))
+        .header("authorization", &auth_header)
+        .json(&json!({ "action": "unpark" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unsafe_unpark.status(), StatusCode::BAD_REQUEST);
+    let unsafe_slew = client
+        .post(format!("{}/api/observatory/mount?rig=nina-1", started.url))
+        .header("authorization", &auth_header)
+        .json(&json!({ "action": "slew", "target": { "name": "M42", "raDeg": 83.82, "decDeg": -5.39 } }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unsafe_slew.status(), StatusCode::BAD_REQUEST);
+    let unsafe_dome_open: Value = client
+        .post(format!("{}/api/observatory/equipment?rig=nina-1", started.url))
+        .header("authorization", &auth_header)
+        .json(&json!({ "target": "dome", "action": "open" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(unsafe_dome_open["ok"], false);
+    assert!(unsafe_dome_open["detail"].as_str().unwrap().contains("safety monitor"));
+    let safe_park = client
+        .post(format!("{}/api/observatory/mount?rig=nina-1", started.url))
+        .header("authorization", &auth_header)
+        .json(&json!({ "action": "park" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(safe_park.status(), StatusCode::OK);
+    let safe_dome_close: Value = client
+        .post(format!("{}/api/observatory/equipment?rig=nina-1", started.url))
+        .header("authorization", &auth_header)
+        .json(&json!({ "target": "dome", "action": "close" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(safe_dome_close["ok"], true);
+
+    // Disconnected configured safety monitor also fails closed for hazardous actions.
+    nina.safe.store(true, Ordering::Relaxed);
+    nina.safety_connected.store(false, Ordering::Relaxed);
+    let disc_unpark = client
+        .post(format!("{}/api/observatory/mount?rig=nina-1", started.url))
+        .header("authorization", &auth_header)
+        .json(&json!({ "action": "unpark" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(disc_unpark.status(), StatusCode::BAD_REQUEST);
+    let disc_dome_open: Value = client
+        .post(format!("{}/api/observatory/equipment?rig=nina-1", started.url))
+        .header("authorization", &auth_header)
+        .json(&json!({ "target": "dome", "action": "open" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(disc_dome_open["ok"], false);
+    let disc_park = client
+        .post(format!("{}/api/observatory/mount?rig=nina-1", started.url))
+        .header("authorization", &auth_header)
+        .json(&json!({ "action": "park" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(disc_park.status(), StatusCode::OK);
+    nina.safety_connected.store(true, Ordering::Relaxed);
 
     // 5a. Targets come with a block the app renders as cards
     let targets_tool: Value = client

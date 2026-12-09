@@ -31,7 +31,8 @@ use crate::drivers::{
 use crate::planning::{infer_sensor, label_filters, night_report, NightInputs, NightQuery, NightReport};
 use crate::session::SessionOutline;
 use crate::types::{
-    CameraTelemetry, MountTelemetry, NinaProfileSummary, ObservatoryAutoSetupResult,
+    CameraTelemetry, DeviceKind, DeviceState, DomeManualAction, FlatPanelManualCommand,
+    MountManualAction, MountTelemetry, NinaProfileSummary, ObservatoryAutoSetupResult,
     ObservatoryCameraServerAction, ObservatoryCameraServerStatus, ObservatoryControlState,
     ObservatoryDiscoveryReport, ObservatoryEquipmentCommand, ObservatoryGuiding,
     ObservatoryImageResult, ObservatoryProviderKind, ObservatoryRigSummary, ObservatorySequence,
@@ -58,6 +59,59 @@ struct RigRuntime {
 struct CachedIndiEntry {
     signature: String,
     driver: Arc<IndiDriver>,
+}
+
+fn is_safety_monitor_configured(device: &DeviceState) -> bool {
+    match device.configured {
+        Some(true) => true,
+        Some(false) => false,
+        None => {
+            let name = device.name.trim();
+            !name.is_empty()
+                && !name.eq_ignore_ascii_case("no device")
+                && !name.eq_ignore_ascii_case("no_device")
+        }
+    }
+}
+
+async fn require_safe_conditions(
+    driver: &Arc<dyn ObservatoryDriver>,
+    action: &str,
+) -> Result<(), DriverError> {
+    let st = driver.status().await?;
+    if st.safe == Some(false) {
+        return Err(DriverError::refused(
+            action,
+            "The safety monitor reports unsafe conditions.",
+        ));
+    }
+    let has_configured_monitor = st
+        .devices
+        .iter()
+        .find(|d| d.kind == DeviceKind::SafetyMonitor)
+        .is_some_and(is_safety_monitor_configured);
+    if has_configured_monitor && st.safe != Some(true) {
+        return Err(DriverError::refused(
+            action,
+            "The configured safety monitor is disconnected or did not confirm safe conditions.",
+        ));
+    }
+    Ok(())
+}
+
+fn equipment_command_requires_safety(command: &ObservatoryEquipmentCommand) -> Option<&'static str> {
+    match command {
+        ObservatoryEquipmentCommand::Mount {
+            action: MountManualAction::Home | MountManualAction::Unpark | MountManualAction::TrackingOn,
+        } => Some("move mount"),
+        ObservatoryEquipmentCommand::Dome {
+            action: DomeManualAction::Open,
+        } => Some("open dome"),
+        ObservatoryEquipmentCommand::FlatPanel {
+            command: FlatPanelManualCommand::OpenCover,
+        } => Some("open flat panel cover"),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Default)]
@@ -1002,13 +1056,7 @@ impl RigService {
     ) -> Result<(), DriverError> {
         let (_, _, _, driver) = self.ensure_connected_driver(rig_id, false, None).await?;
         if action == SequenceRunAction::Start {
-            let st = driver.status().await?;
-            if st.safe == Some(false) {
-                return Err(DriverError::refused(
-                    "start sequence",
-                    "The safety monitor reports unsafe conditions.",
-                ));
-            }
+            require_safe_conditions(&driver, "start sequence").await?;
         }
         driver.run_sequence(action).await
     }
@@ -1066,6 +1114,12 @@ impl RigService {
         rig_id: Option<&str>,
     ) -> Result<String, DriverError> {
         let (_, _, _, driver) = self.ensure_connected_driver(rig_id, false, None).await?;
+        if matches!(
+            action,
+            MountAction::Home | MountAction::Unpark | MountAction::Slew { .. }
+        ) {
+            require_safe_conditions(&driver, "move mount").await?;
+        }
         driver.mount(action).await
     }
 
@@ -1078,6 +1132,11 @@ impl RigService {
         let settings = self.load_settings().await.map_err(|e| e.detail().to_string())?;
         let rig = Self::resolve_rig(&settings, rig_id).map_err(|e| e.detail().to_string())?;
         let driver = self.connect_rig(rig).await.map_err(|e| e.detail().to_string())?;
+        if let Some(action) = equipment_command_requires_safety(&command) {
+            require_safe_conditions(&driver, action)
+                .await
+                .map_err(|e| e.detail().to_string())?;
+        }
         let msg = driver
             .equipment(command)
             .await

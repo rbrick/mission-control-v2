@@ -727,6 +727,13 @@ pub async fn discover_local_observatories(
             base_url: live.base_url,
             devices: None,
         };
+        if !is_loopback_rig(&rig) {
+            if let RigConfig::Ascom { ref name, ref base_url, .. } = rig {
+                warnings.push(format!(
+                    "Discovered remote ASCOM Alpaca server {name} at {base_url} — add it manually in Rigs if you trust this device (not auto-added)."
+                ));
+            }
+        }
         let already_configured =
             is_candidate_configured(&rig, DiscoveredRigStatus::Online, &options.existing_rigs);
         discovered.push(ObservatoryDiscoveredRig {
@@ -809,6 +816,23 @@ fn allocate_unique_id(base_id: &str, used_ids: &mut HashSet<String>) -> String {
     }
 }
 
+pub fn is_loopback_rig(rig: &RigConfig) -> bool {
+    let is_loopback_host = |host: &str| -> bool {
+        let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']');
+        trimmed.eq_ignore_ascii_case("localhost")
+            || trimmed
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    };
+    match rig {
+        RigConfig::Nina { host, .. } | RigConfig::Indi { host, .. } => is_loopback_host(host),
+        RigConfig::Ascom { base_url, .. } => reqwest::Url::parse(base_url)
+            .ok()
+            .and_then(|u| u.host_str().map(is_loopback_host))
+            .unwrap_or(false),
+    }
+}
+
 pub fn merge_discovered_rigs(
     current: &ObservatorySettings,
     report: &ObservatoryDiscoveryReport,
@@ -823,6 +847,9 @@ pub fn merge_discovered_rigs(
     let mut added = Vec::new();
 
     for candidate in &report.rigs {
+        if !is_loopback_rig(&candidate.rig) {
+            continue;
+        }
         if is_candidate_configured(&candidate.rig, candidate.status, &merged) {
             continue;
         }
@@ -1219,5 +1246,52 @@ mod tests {
         let loopback = build_connect_urls(3790, "127.0.0.1", "secret");
         assert_eq!(loopback.local_url, "http://127.0.0.1:3790/#token=secret");
         assert!(loopback.remote_urls.is_empty());
+    }
+
+    #[test]
+    fn merge_discovered_rigs_skips_non_loopback_lan_ascom_rigs() {
+        let local_ascom = RigConfig::Ascom {
+            id: "local-ascom".to_string(),
+            name: "Local Alpaca".to_string(),
+            base_url: "http://127.0.0.1:11111".to_string(),
+            devices: None,
+        };
+        let remote_ascom = RigConfig::Ascom {
+            id: "lan-ascom".to_string(),
+            name: "LAN Alpaca".to_string(),
+            base_url: "http://192.168.1.50:11111".to_string(),
+            devices: None,
+        };
+        assert!(is_loopback_rig(&local_ascom));
+        assert!(!is_loopback_rig(&remote_ascom));
+
+        let report = ObservatoryDiscoveryReport {
+            rigs: vec![
+                ObservatoryDiscoveredRig {
+                    rig: local_ascom,
+                    status: DiscoveredRigStatus::Online,
+                    detail: "local".into(),
+                    already_configured: false,
+                },
+                ObservatoryDiscoveredRig {
+                    rig: remote_ascom,
+                    status: DiscoveredRigStatus::Online,
+                    detail: "remote".into(),
+                    already_configured: false,
+                },
+            ],
+            nina: ObservatoryNinaDetection {
+                executables: Vec::new(),
+                profiles: Vec::new(),
+                plugin_installed: false,
+                running_ports: Vec::new(),
+                configured_ports: Vec::new(),
+            },
+            warnings: Vec::new(),
+        };
+
+        let (_, added) = merge_discovered_rigs(&ObservatorySettings::default(), &report, false);
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0].id(), "local-ascom");
     }
 }
