@@ -6,7 +6,7 @@ import {
 } from "@mission-control/protocol/agents";
 import { ArrowUp, Check, RotateCcw, Sparkles, Square, X } from "lucide-react-native";
 import * as React from "react";
-import { ActivityIndicator, Pressable, ScrollView, TextInput, View } from "react-native";
+import { ActivityIndicator, Platform, Pressable, ScrollView, TextInput, View } from "react-native";
 
 import { Button } from "../../components/ui/button";
 import { Text } from "../../components/ui/text";
@@ -81,8 +81,16 @@ export function AssistantPanel({
   const nextId = React.useRef(1);
   const abort = React.useRef<AbortController | null>(null);
   const scroll = React.useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const webScroll = React.useRef<HTMLDivElement | null>(null);
   const composer = React.useRef<React.ComponentRef<typeof TextInput>>(null);
   const busy = live !== null;
+
+  React.useEffect(() => {
+    if (Platform.OS !== "web") return;
+    const el = webScroll.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, [messages.length, live?.text, live?.steps.length, error]);
 
   const signedIn = (providers ?? []).filter((p) => p.installed && p.authenticated);
   const provider = signedIn.find((p) => p.id === providerId) ?? signedIn[0];
@@ -253,53 +261,77 @@ export function AssistantPanel({
         </Button>
       </View>
 
-      <ScrollView
-        ref={scroll}
-        className="flex-1"
-        contentContainerClassName="gap-4 p-4"
-        onContentSizeChange={() => scroll.current?.scrollToEnd({ animated: !busy })}
-      >
-        {providers !== null && !provider ? (
-          <View className="gap-3 rounded-xl border border-border p-4">
-            <Text className="text-sm">
-              Sign in to an assistant harness on your Mission Control server.
-            </Text>
-            <Button size="sm" className="self-start" onPress={onOpenSettings}>
-              <Text>Open settings</Text>
-            </Button>
-          </View>
-        ) : messages.length === 0 && !live ? (
-          <Text className="text-sm text-muted-foreground">
-            {rigKey
-              ? `Ask about ${scopeLabel}, or tell it what to do. It can read the rig, pick and frame targets, build the plan and run equipment.`
-              : "Ask about any of your rigs, or tell one what to do."}
-          </Text>
-        ) : null}
-
-        {messages.map((message) =>
-          message.role === "user" ? (
-            <View key={message.id} className="max-w-[88%] self-end rounded-2xl bg-muted px-3.5 py-2.5">
-              <Text className="text-sm">{message.text}</Text>
-            </View>
-          ) : (
-            <View key={message.id} className="gap-2">
-              {message.steps && message.steps.length > 0 ? <Steps steps={message.steps} running={false} /> : null}
-              <AssistantReply text={message.text} onUseText={setInput} />
-            </View>
-          ),
-        )}
-        {live ? (
-          <View className="gap-2">
-            <Steps steps={live.steps} running />
-            {live.text ? (
-              <AssistantReply text={live.text} onUseText={setInput} streaming />
-            ) : live.steps.length === 0 ? (
-              <Text className="text-xs text-muted-foreground">Thinking…</Text>
+      {(() => {
+        const messageList = (
+          <>
+            {providers !== null && !provider ? (
+              <View className="gap-3 rounded-xl border border-border p-4">
+                <Text className="text-sm">
+                  Sign in to an assistant harness on your Mission Control server.
+                </Text>
+                <Button size="sm" className="self-start" onPress={onOpenSettings}>
+                  <Text>Open settings</Text>
+                </Button>
+              </View>
+            ) : messages.length === 0 && !live ? (
+              <Text className="text-sm text-muted-foreground">
+                {rigKey
+                  ? `Ask about ${scopeLabel}, or tell it what to do. It can read the rig, pick and frame targets, build the plan and run equipment.`
+                  : "Ask about any of your rigs, or tell one what to do."}
+              </Text>
             ) : null}
-          </View>
-        ) : null}
-        {error ? <Text className="text-sm text-destructive">{error}</Text> : null}
-      </ScrollView>
+
+            {messages.map((message) =>
+              message.role === "user" ? (
+                <View key={message.id} className="max-w-[88%] self-end rounded-2xl bg-muted px-3.5 py-2.5">
+                  <Text className="text-sm">{message.text}</Text>
+                </View>
+              ) : (
+                <View key={message.id} className="gap-2">
+                  {message.steps && message.steps.length > 0 ? <Steps steps={message.steps} running={false} /> : null}
+                  <AssistantReply text={message.text} onUseText={setInput} />
+                </View>
+              ),
+            )}
+            {live ? (
+              <View className="gap-2">
+                <Steps steps={live.steps} running />
+                {live.text ? (
+                  <AssistantReply text={live.text} onUseText={setInput} streaming />
+                ) : live.steps.length === 0 ? (
+                  <Text className="text-xs text-muted-foreground">Thinking…</Text>
+                ) : null}
+              </View>
+            ) : null}
+            {error ? <Text className="text-sm text-destructive">{error}</Text> : null}
+          </>
+        );
+        return Platform.OS === "web" ? (
+          <div
+            ref={webScroll}
+            style={{
+              flex: "1 1 0",
+              minHeight: 0,
+              overflowY: "auto",
+              overscrollBehaviorY: "contain",
+              contain: "layout paint",
+              willChange: "scroll-position",
+              transform: "translateZ(0)",
+            }}
+          >
+            <View className="gap-4 p-4">{messageList}</View>
+          </div>
+        ) : (
+          <ScrollView
+            ref={scroll}
+            className="flex-1"
+            contentContainerClassName="gap-4 p-4"
+            onContentSizeChange={() => scroll.current?.scrollToEnd({ animated: !busy })}
+          >
+            {messageList}
+          </ScrollView>
+        );
+      })()}
 
       <View className="gap-2 p-3">
         {messages.length === 0 && provider ? (

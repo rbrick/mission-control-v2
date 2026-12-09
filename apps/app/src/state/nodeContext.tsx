@@ -121,8 +121,11 @@ export function NodeProvider({ children }: { readonly children: React.ReactNode 
   rigKeyRef.current = rigKey;
   // A slow rig can take longer to answer than the poll interval; polls wait their turn.
   const statusInFlight = React.useRef<string | null>(null);
+  const lastStatusJson = React.useRef<string | null>(null);
+  const lastNodesJson = React.useRef<string | null>(null);
 
   const resetRigState = () => {
+    lastStatusJson.current = null;
     setStatus(null);
     setConfig(null);
     setStatusError(null);
@@ -184,8 +187,12 @@ export function NodeProvider({ children }: { readonly children: React.ReactNode 
     if (!server) return;
     try {
       const res = await server.listNodes();
-      setNodes(res.nodes);
-      setNodesError(null);
+      const serialized = JSON.stringify(res.nodes);
+      if (serialized !== lastNodesJson.current) {
+        lastNodesJson.current = serialized;
+        setNodes(res.nodes);
+      }
+      setNodesError((prev) => (prev === null ? prev : null));
     } catch (cause) {
       setNodesError(errorText(cause));
     }
@@ -215,17 +222,22 @@ export function NodeProvider({ children }: { readonly children: React.ReactNode 
   const refreshStatus = React.useCallback(async () => {
     if (!client || statusInFlight.current === rigKey) return;
     statusInFlight.current = rigKey;
-    setStatusLoading(true);
+    const initialLoad = lastStatusJson.current === null;
+    if (initialLoad) setStatusLoading(true);
     try {
       const next = await client.status(activeRigId);
       if (rigKeyRef.current !== rigKey) return;
-      setStatus(next);
-      setStatusError(null);
+      const serialized = JSON.stringify(next);
+      if (serialized !== lastStatusJson.current) {
+        lastStatusJson.current = serialized;
+        setStatus(next);
+      }
+      setStatusError((prev) => (prev === null ? prev : null));
     } catch (error) {
       if (rigKeyRef.current === rigKey) setStatusError(errorText(error));
     } finally {
       if (statusInFlight.current === rigKey) statusInFlight.current = null;
-      if (rigKeyRef.current === rigKey) setStatusLoading(false);
+      if (rigKeyRef.current === rigKey && initialLoad) setStatusLoading(false);
     }
   }, [client, activeRigId, rigKey]);
 
@@ -244,6 +256,7 @@ export function NodeProvider({ children }: { readonly children: React.ReactNode 
     (nodeId: string, rigId?: string, cachedStatus?: ObservatoryStatus | null) => {
       if (!session.server) return;
       if (nodeId !== activeNodeId) resetRigState();
+      lastStatusJson.current = cachedStatus ? JSON.stringify(cachedStatus) : null;
       setStatus(cachedStatus ?? null);
       setStatusError(null);
       commitSession({ server: session.server, nodeId, rigId });

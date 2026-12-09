@@ -1,6 +1,6 @@
 import { ImageOff, Plus, WifiOff } from "lucide-react-native";
 import * as React from "react";
-import { ActivityIndicator, Image, Pressable, View } from "react-native";
+import { ActivityIndicator, Image, Platform, Pressable, View } from "react-native";
 
 import { StatusPill } from "../../components/StatusPill";
 import { Alert, AlertDescription } from "../../components/ui/alert";
@@ -22,7 +22,16 @@ function LastFrame({ rig }: { readonly rig: FleetRig }) {
   return (
     <View className="overflow-hidden bg-black" style={{ aspectRatio: FRAME_ASPECT }}>
       {image?.state === "ready" ? (
-        <Image source={{ uri: image.uri }} resizeMode="cover" style={{ width: "100%", height: "100%" }} />
+        Platform.OS === "web" ? (
+          <img
+            src={image.uri}
+            alt={last?.targetName || rig.name}
+            decoding="async"
+            style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+          />
+        ) : (
+          <Image source={{ uri: image.uri }} resizeMode="cover" style={{ width: "100%", height: "100%" }} />
+        )
       ) : (
         <View className="flex-1 items-center justify-center gap-2">
           {rig.error ? (

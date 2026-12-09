@@ -3,17 +3,18 @@
 
   function mount() {
     const layout = document.createElement("style");
-    layout.textContent = "html body { box-sizing: border-box; border-top: 36px solid transparent; }";
+    layout.textContent =
+      "html body { box-sizing: border-box; border: 1px solid #27272a; border-top: 36px solid transparent; }";
     document.head.append(layout);
 
     const chrome = document.createElement("div");
-    chrome.style.cssText = "position:fixed;inset:0;z-index:2147483647;pointer-events:none";
+    chrome.style.cssText = "position:fixed;top:0;left:0;right:0;height:0;z-index:2147483647;pointer-events:none";
     const shadow = chrome.attachShadow({ mode: "closed" });
     shadow.innerHTML = `
       <style>
         :host { font: 500 12px system-ui, sans-serif; color: #e4e4e7; }
-        .frame { position: absolute; inset: 0; border: 1px solid #27272a; pointer-events: none; }
-        header { height: 35px; background: #111114; border-bottom: 1px solid #27272a;
+        header { position: fixed; top: 0; left: 0; right: 0; height: 36px; box-sizing: border-box;
+          background: #111114; border: 1px solid #27272a;
           display: flex; align-items: stretch; user-select: none; pointer-events: auto; }
         .drag { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; padding-inline: 12px; }
         .logo svg { display: block; width: 20px; height: 20px; stroke: none; }
@@ -24,7 +25,7 @@
         button[data-action=close]:hover { background: #be123c; color: white; }
         svg { width: 14px; height: 14px; fill: none; stroke: currentColor;
           stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
-        .resize { position: absolute; pointer-events: auto; touch-action: none; }
+        .resize { position: fixed; pointer-events: auto; touch-action: none; }
         .n, .s { height: 4px; left: 8px; right: 8px; cursor: ns-resize; }
         .e, .w { width: 4px; top: 8px; bottom: 8px; cursor: ew-resize; }
         .n, .ne, .nw { top: 0; }
@@ -35,7 +36,6 @@
         .ne, .sw { cursor: nesw-resize; }
         .nw, .se { cursor: nwse-resize; }
       </style>
-      <div class="frame" aria-hidden="true"></div>
       <header aria-label="Mission Control window">
         <div class="drag"><span class="logo" aria-hidden="true">__TELESCOPE_MARK__</span>Mission Control</div>
         <button data-action="connection" aria-label="Connection and phone links" title="Connection and phone links">

@@ -233,7 +233,17 @@ function MissionControlShell() {
             </View>
           )}
           {Platform.OS === "web" ? (
-            <main style={{ flex: "1 1 0", minHeight: 0, overflowY: "auto", overscrollBehaviorY: "contain" }}>
+            <main
+              style={{
+                flex: "1 1 0",
+                minHeight: 0,
+                overflowY: "auto",
+                overscrollBehaviorY: "contain",
+                contain: "layout paint",
+                willChange: "scroll-position",
+                transform: "translateZ(0)",
+              }}
+            >
               {pageContent}
             </main>
           ) : (

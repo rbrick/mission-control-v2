@@ -1,6 +1,6 @@
 import type { ObservatoryStatus } from "@mission-control/protocol/observatory";
 import { ImageOff } from "lucide-react-native";
-import { ActivityIndicator, Image, View } from "react-native";
+import { ActivityIndicator, Image, Platform, View } from "react-native";
 
 import { Button } from "../../components/ui/button";
 import { Text } from "../../components/ui/text";
@@ -25,7 +25,16 @@ export function LiveFrameCard({
     <View className="overflow-hidden rounded-2xl border border-border bg-card">
       <View className="bg-black" style={{ aspectRatio: 3 / 2 }}>
         {image?.state === "ready" ? (
-          <Image source={{ uri: image.uri }} resizeMode="contain" style={{ width: "100%", height: "100%" }} />
+          Platform.OS === "web" ? (
+            <img
+              src={image.uri}
+              alt={last?.targetName || "Latest frame"}
+              decoding="async"
+              style={{ width: "100%", height: "100%", objectFit: "contain", display: "block" }}
+            />
+          ) : (
+            <Image source={{ uri: image.uri }} resizeMode="contain" style={{ width: "100%", height: "100%" }} />
+          )
         ) : (
           <View className="flex-1 items-center justify-center gap-2 px-6">
             {image?.state === "loading" ? (
