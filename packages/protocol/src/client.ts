@@ -21,8 +21,10 @@ import type {
   ObservatorySequenceCommand,
   ObservatoryStatus,
 } from "./observatory.ts";
-import type { ObservatorySequence, ObservatorySettings } from "./settings.ts";
+import type { ObservatorySequence, ObservatorySettings, SessionOutline } from "./settings.ts";
 import type {
+  NightPlan,
+  NightPlanQuery,
   ObservatoryTargetKind,
   ObservatoryTargetSort,
   ObservatoryTargets,
@@ -86,6 +88,7 @@ export interface MissionControlClient {
     rigId?: string,
     signal?: AbortSignal,
   ) => Promise<ObservatoryTargets>;
+  readonly nightPlan: (query: NightPlanQuery, rigId?: string, signal?: AbortSignal) => Promise<NightPlan>;
   readonly resolveTarget: (
     name: string,
     rigId?: string,
@@ -106,7 +109,7 @@ export interface MissionControlClient {
   readonly loadSequence: (
     sequence: ObservatorySequence,
     options?: { readonly rigId?: string; readonly save?: boolean },
-  ) => Promise<{ readonly loaded: string }>;
+  ) => Promise<{ readonly loaded: string; readonly outline: SessionOutline }>;
   readonly mountCommand: (
     payload: MountCommandPayload,
     rigId?: string,
@@ -233,6 +236,12 @@ export function createMissionControlClient(
           minAltitudeDeg: query.minAltitudeDeg,
           limit: query.limit,
         },
+        signal,
+      }),
+    nightPlan: (query, rigId, signal) =>
+      requestJson("POST", "/api/observatory/night-plan", {
+        params: { rig: rigId },
+        body: query,
         signal,
       }),
     resolveTarget: (name, rigId, signal) =>

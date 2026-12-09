@@ -667,6 +667,7 @@ pub async fn discover_local_observatories(
                 .or_else(|| profiles.first().map(|p| p.id.clone()))
                 .unwrap_or_default(),
             auto_start: true,
+            session: Default::default(),
         };
         let already_configured =
             is_candidate_configured(&rig, DiscoveredRigStatus::Online, &options.existing_rigs);
@@ -691,6 +692,7 @@ pub async fn discover_local_observatories(
             executable_path: exe.clone(),
             profile_id: profiles.first().map(|p| p.id.clone()).unwrap_or_default(),
             auto_start: true,
+            session: Default::default(),
         };
         let already_configured =
             is_candidate_configured(&rig, DiscoveredRigStatus::Installed, &options.existing_rigs);

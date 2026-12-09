@@ -1,5 +1,7 @@
 import * as Schema from "effect/Schema";
 
+import type { FilterRole } from "./settings.ts";
+
 export const ObservatoryTargetKind = Schema.Literals([
   "galaxy",
   "openCluster",
@@ -86,3 +88,78 @@ export const parseTargetsBlock = (code: string): TargetsBlock | null => {
     targets: targets as ObservatoryTargetCandidate[],
   };
 };
+
+export type { FilterRole };
+export type CameraSensor = "mono" | "color";
+export type AllocationStrategy = "even" | "lumWeighted";
+
+/** What to plan; with no target the report covers tonight's darkness and the rig's filters. */
+export interface NightPlanQuery {
+  readonly target?: string;
+  readonly raDeg?: number;
+  readonly decDeg?: number;
+  readonly kind?: ObservatoryTargetKind;
+  readonly minAltitudeDeg?: number;
+  /** A suggestion id (`lrgb`, `sho`, `dualband`, ...); the first suggestion when omitted. */
+  readonly filterSet?: string;
+  readonly strategy?: AllocationStrategy;
+  readonly exposureSec?: number;
+  readonly exposures?: ReadonlyArray<{
+    readonly filter?: string;
+    readonly exposureSec?: number;
+    readonly count?: number;
+  }>;
+  readonly from?: string;
+}
+
+export interface TimeWindow {
+  readonly start: string;
+  readonly end: string;
+  readonly minutes: number;
+}
+
+export interface LabeledFilter {
+  readonly name: string;
+  readonly role: FilterRole;
+  /** The role came from the rig's labels rather than the filter's name. */
+  readonly labeled: boolean;
+}
+
+export interface FilterSet {
+  readonly id: string;
+  readonly label: string;
+  /** Empty means no filter changes (a color camera without a filter). */
+  readonly filters: ReadonlyArray<string>;
+}
+
+export interface NightPlan {
+  readonly site: { readonly latitudeDeg: number; readonly longitudeDeg: number; readonly elevationM: number };
+  /** Astronomical darkness tonight; null when the Sun never gets 18° below the horizon. */
+  readonly dark: TimeWindow | null;
+  readonly moonIllumination: number;
+  readonly target?: {
+    readonly name: string;
+    readonly raDeg: number;
+    readonly decDeg: number;
+    readonly kind?: ObservatoryTargetKind;
+    readonly minAltitudeDeg: number;
+    readonly window: TimeWindow | null;
+    readonly peakAltitudeDeg: number | null;
+    readonly moonSeparationDeg: number;
+  };
+  readonly sensor?: CameraSensor;
+  readonly filters: ReadonlyArray<LabeledFilter>;
+  readonly suggestions: ReadonlyArray<FilterSet>;
+  readonly plan?: {
+    readonly strategy: AllocationStrategy;
+    readonly filterSet?: string;
+    readonly exposures: ReadonlyArray<{
+      readonly filter?: string;
+      readonly role?: FilterRole;
+      readonly exposureSec: number;
+      readonly count: number;
+    }>;
+    readonly imagingMinutes: number;
+  };
+  readonly problem?: string;
+}

@@ -22,7 +22,7 @@ import { PierCameraSettingsCard } from "./PierCameraSettingsCard";
 import { RigEditForm } from "./RigEditForm";
 
 export function ProvidersSettingsView({ currentRigId }: { readonly currentRigId?: string } = {}) {
-  const { client, config, refreshConfig, refreshStatus } = useNode();
+  const { client, config, status, refreshConfig, refreshStatus } = useNode();
 
   const [newProvider, setNewProvider] = React.useState<ObservatoryProviderKind>("nina");
   const [newId, setNewId] = React.useState("");
@@ -288,6 +288,7 @@ export function ProvidersSettingsView({ currentRigId }: { readonly currentRigId?
                   key={rig.id}
                   rig={rig}
                   isDefault={config?.defaultRigId === rig.id}
+                  filters={status?.rigId === rig.id ? status.filters : undefined}
                   busy={busy}
                   onSave={(next, makeDefault) => void handleUpdateRig(next, makeDefault)}
                   onCancel={() => setEditingRigId(null)}

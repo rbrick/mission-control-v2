@@ -1,5 +1,5 @@
 import { fieldOfView, framingPrompt, type Framing } from "@mission-control/protocol/framing";
-import type { ObservatorySequence } from "@mission-control/protocol/settings";
+import { rigSession, type ObservatorySequence } from "@mission-control/protocol/settings";
 import type {
   ObservatoryTargetCandidate,
   ObservatoryTargetKind,
@@ -118,6 +118,9 @@ export function TargetsAndSequencesView({
     [optics, fallbackFov],
   );
   const allSequences = config?.sequences ?? [];
+  const session = rigSession(
+    config?.rigs.find((rig) => rig.id === (activeRigId ?? config.defaultRigId)) ?? config?.rigs[0],
+  );
   const savedSequences = allSequences.filter(
     (seq) => seq.rigId === undefined || activeRigId === undefined || seq.rigId === activeRigId,
   );
@@ -189,7 +192,7 @@ export function TargetsAndSequencesView({
   const openEditor = (sequence?: ObservatorySequence, from?: Framing) => {
     const base = sequence
       ? sequenceToDraft(sequence)
-      : emptySequenceDraft(status?.filters?.[0]);
+      : emptySequenceDraft(status?.filters?.[0], session.exposureSec);
     const initial = from
       ? {
           ...base,
@@ -244,6 +247,7 @@ export function TargetsAndSequencesView({
           editingName={editor.editing?.name}
           existingNames={allSequences.map((seq) => seq.name)}
           filters={status?.filters ?? []}
+          session={session}
           canLoad={canSequence && online}
           onSave={saveSequence}
           onCancel={() => setEditor(null)}

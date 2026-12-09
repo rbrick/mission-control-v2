@@ -11,11 +11,12 @@ use crate::drivers::{
     DriverCameraStatus, DriverError, DriverMountStatus, DriverStatus, MountAction,
     ObservatoryDriver, SequenceRunAction, SideOfPier,
 };
+use crate::session::SessionOutline;
 use crate::types::{
     AscomDeviceMap, CameraManualCommand, DeviceConnectionAction, DeviceKind, DeviceState,
     DomeManualAction, FilterWheelManualCommand, FlatCoverState, FlatPanelManualCommand,
     FlatPanelStatus, FocuserManualCommand, FocuserStatus, MountManualAction,
-    ObservatoryCapabilities, ObservatoryEquipmentCommand, ObservatoryGuiding, ObservatorySequence,
+    ObservatoryCapabilities, ObservatoryEquipmentCommand, ObservatoryGuiding, ObservatorySequence, RigSessionConfig,
     Optics, Site,
 };
 
@@ -607,6 +608,7 @@ impl ObservatoryDriver for AscomDriver {
                 target_temperature_c: target_temp,
                 cooler_on,
                 can_set_temperature: can_set_temp,
+                sensor: None,
                 exposing: matches!(cam_state, Some(2) | Some(3) | Some(4)),
             },
             filters,
@@ -924,7 +926,11 @@ impl ObservatoryDriver for AscomDriver {
         ))
     }
 
-    async fn load_sequence(&self, _: &ObservatorySequence) -> Result<(), DriverError> {
+    async fn load_sequence(
+        &self,
+        _: &ObservatorySequence,
+        _: &RigSessionConfig,
+    ) -> Result<SessionOutline, DriverError> {
         Err(DriverError::refused(
             "loading sequences",
             "ASCOM Alpaca does not support loading sequences.",

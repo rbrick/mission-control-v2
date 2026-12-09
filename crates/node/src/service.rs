@@ -7,7 +7,9 @@ use std::time::Duration;
 use tokio::process::Command;
 use tokio::sync::{Mutex, Semaphore};
 
-use crate::astronomy::{field_of_view, resolve_target, targets_up, TargetsQueryInput};
+use crate::astronomy::{
+    field_of_view, find_catalog_object, resolve_target, targets_up, TargetsQueryInput,
+};
 use crate::camera::{CameraManager, CameraStreamSubscription};
 use crate::camera::rtsp::PierCameraError;
 use crate::config::{
@@ -24,13 +26,15 @@ use crate::drivers::{
     DriverError, DriverSequenceActivity, DriverStatus, MountAction, ObservatoryDriver,
     SequenceRunAction,
 };
+use crate::planning::{infer_sensor, label_filters, night_report, NightInputs, NightQuery, NightReport};
+use crate::session::SessionOutline;
 use crate::types::{
     CameraTelemetry, MountTelemetry, NinaProfileSummary, ObservatoryAutoSetupResult,
     ObservatoryCameraServerAction, ObservatoryCameraServerStatus, ObservatoryControlState,
     ObservatoryDiscoveryReport, ObservatoryEquipmentCommand, ObservatoryGuiding,
     ObservatoryImageResult, ObservatoryProviderKind, ObservatoryRigSummary, ObservatorySequence,
     ObservatorySequenceCommand, ObservatorySettings, ObservatoryStatus, ObservatoryTargetKind,
-    ObservatoryTargetSort, ObservatoryTargets, RigConfig, SequenceStatus, Target,
+    ObservatoryTargetSort, ObservatoryTargets, RigConfig, RigSessionConfig, SequenceStatus, Target,
 };
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(180);
@@ -157,6 +161,58 @@ impl RigService {
             .await
             .map(|c| c.observatory)
             .map_err(|err| DriverError::not_configured("load settings", err))
+    }
+
+    /// The session settings sequences on this rig are built from.
+    pub async fn rig_session(&self, rig_id: Option<&str>) -> Result<RigSessionConfig, DriverError> {
+        let settings = self.load_settings().await?;
+        Ok(Self::resolve_rig(&settings, rig_id)?.session())
+    }
+
+    /// Tonight's darkness at the rig's site, its filters and sensor, and with a target, the
+    /// target's window and an exposure plan that fills it.
+    pub async fn night_plan(&self, query: NightQuery, rig_id: Option<&str>) -> Result<NightReport, DriverError> {
+        const OP: &str = "plan night";
+        let session = self.rig_session(rig_id).await?;
+        let status = self.driver_status(rig_id).await?.inner;
+        let site = status.site.ok_or_else(|| {
+            DriverError::refused(
+                OP,
+                "The rig's site isn't known yet. Connect the mount or set the location in NINA's profile.",
+            )
+        })?;
+        let catalog_kind = |name: &str| find_catalog_object(name).map(|o| o.kind);
+        let target = match (query.ra_deg, query.dec_deg, query.target.as_deref().map(str::trim)) {
+            (Some(ra_deg), Some(dec_deg), name) => {
+                let name = name.filter(|n| !n.is_empty()).unwrap_or("Target").to_string();
+                let target = Target { name, ra_deg, dec_deg };
+                target.validate().map_err(|e| DriverError::refused(OP, e))?;
+                let kind = query.kind.or_else(|| catalog_kind(&target.name));
+                Some((target, kind))
+            }
+            (None, None, Some(name)) if !name.is_empty() => {
+                let target = self.target(name).await.map_err(|e| DriverError::refused(OP, e))?;
+                Some((target, query.kind.or_else(|| catalog_kind(name))))
+            }
+            (None, None, _) => None,
+            _ => return Err(DriverError::refused(OP, "Give both raDeg and decDeg, or neither.")),
+        };
+        let min_altitude_deg = query
+            .min_altitude_deg
+            .or_else(|| session.wait_for_target.then_some(f64::from(session.min_altitude_deg)))
+            .unwrap_or(0.0);
+        let filters = label_filters(&status.filters, &session.filter_roles);
+        let sensor = infer_sensor(status.camera.sensor, &filters);
+        Ok(night_report(NightInputs {
+            site,
+            from: query.from.unwrap_or_else(chrono::Utc::now),
+            target,
+            min_altitude_deg,
+            sensor,
+            filters,
+            default_exposure_sec: f64::from(session.exposure_sec),
+            query: &query,
+        }))
     }
 
     pub async fn patch_observatory(&self, patch: serde_json::Value) -> Result<ObservatorySettings, String> {
@@ -818,12 +874,12 @@ impl RigService {
         sequence: ObservatorySequence,
         rig_id: Option<&str>,
         save: bool,
-    ) -> Result<ObservatorySequence, DriverError> {
+    ) -> Result<(ObservatorySequence, SessionOutline), DriverError> {
         sequence
             .validate()
             .map_err(|msg| DriverError::refused("load sequence", msg))?;
-        let (_, _, runtime, driver) = self.ensure_connected_driver(rig_id, false, None).await?;
-        driver.load_sequence(&sequence).await?;
+        let (_, rig, runtime, driver) = self.ensure_connected_driver(rig_id, false, None).await?;
+        let outline = driver.load_sequence(&sequence, &rig.session()).await?;
         *runtime.loaded_sequence.lock().await = Some(LoadedSequenceRecord {
             name: sequence.name.clone(),
             target_name: sequence.target.name.clone(),
@@ -842,7 +898,7 @@ impl RigService {
                 .await
                 .map_err(|e| DriverError::not_configured("save sequence", e))?;
         }
-        Ok(sequence)
+        Ok((sequence, outline))
     }
 
     pub async fn run_sequence_direct(
@@ -883,12 +939,12 @@ impl RigService {
                     .find(|s| s.name == name)
                     .cloned()
                     .ok_or_else(|| format!("No saved sequence is named \"{name}\"."))?;
-                let (_, _, runtime, driver) = self
+                let (_, rig, runtime, driver) = self
                     .ensure_connected_driver(rig_id, false, None)
                     .await
                     .map_err(|e| e.detail().to_string())?;
                 driver
-                    .load_sequence(&saved)
+                    .load_sequence(&saved, &rig.session())
                     .await
                     .map_err(|e| e.detail().to_string())?;
                 *runtime.loaded_sequence.lock().await = Some(LoadedSequenceRecord {

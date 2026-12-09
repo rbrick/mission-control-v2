@@ -1,4 +1,8 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
+
+use crate::planning::FilterRole;
 
 pub const NINA_DEFAULT_API_PORT: u16 = 1888;
 pub const INDI_DEFAULT_PORT: u16 = 7624;
@@ -618,25 +622,102 @@ pub enum MountPayload {
     },
 }
 
+/// One fixed step of a session's startup, teardown or unsafe handling. Which steps run, and in
+/// what order, comes from [`crate::session::resolve_session`], never from the sequence itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ObservatorySessionStep {
-    ConnectSafetyMonitor,
-    WaitUntilSafe,
     ConnectAll,
-    DisconnectAll,
-    ConnectFlatPanel,
-    DisconnectFlatPanel,
+    WaitUntilSafe,
+    FindHome,
+    Park,
+    Unpark,
+    FlatLightOff,
     OpenCover,
     CloseCover,
-    FindHome,
-    Unpark,
-    Park,
     Cool,
     Warm,
     StopGuiding,
     StopTracking,
-    WaitForDawn,
+}
+
+/// Where the mount goes at the start or end of a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MountPosition {
+    #[default]
+    Home,
+    Park,
+    None,
+}
+
+/// How a rig runs every night, independent of the target. It is stored on the rig so every
+/// sequence built for it starts, waits and tears down the same way.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RigSessionConfig {
+    /// Find home or park once the rig is safe, before cooling. `none` leaves the mount alone.
+    pub start_position: MountPosition,
+    /// Where the mount goes when imaging ends, and when the safety monitor turns unsafe.
+    pub end_position: MountPosition,
+    /// Camera setpoint in °C; `None` skips cooling and warming.
+    pub cool_to_c: Option<i32>,
+    pub warm_at_end: bool,
+    /// Wait for astronomical dusk before imaging and stop at astronomical dawn.
+    pub wait_for_dark: bool,
+    /// Wait for the target to climb above `min_altitude_deg` and stop when it sinks below.
+    pub wait_for_target: bool,
+    pub min_altitude_deg: u32,
+    /// Guide when NINA has a guider. Turn off for an imaging-only NINA instance that runs next
+    /// to a guiding one.
+    pub guide: bool,
+    /// Dither every N frames while guiding; 0 turns dithering off.
+    pub dither_every: u32,
+    pub autofocus: bool,
+    /// Plate-solve and center (rotating to the framing angle) instead of a plain slew.
+    pub center: bool,
+    /// Exposure used when a sequence doesn't give one.
+    pub exposure_sec: u32,
+    /// Roles for filters whose names don't say what they are, keyed by filter name.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub filter_roles: BTreeMap<String, FilterRole>,
+}
+
+impl Default for RigSessionConfig {
+    fn default() -> Self {
+        Self {
+            start_position: MountPosition::Home,
+            end_position: MountPosition::Park,
+            cool_to_c: Some(-10),
+            warm_at_end: true,
+            wait_for_dark: true,
+            wait_for_target: true,
+            min_altitude_deg: 30,
+            guide: true,
+            dither_every: 3,
+            autofocus: true,
+            center: true,
+            exposure_sec: 300,
+            filter_roles: BTreeMap::new(),
+        }
+    }
+}
+
+impl RigSessionConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(cool) = self.cool_to_c {
+            if !(-50..=30).contains(&cool) {
+                return Err("session.coolToC must be between -50 and 30.".to_string());
+            }
+        }
+        if self.min_altitude_deg > 90 {
+            return Err("session.minAltitudeDeg must be between 0 and 90.".to_string());
+        }
+        if self.exposure_sec == 0 {
+            return Err("session.exposureSec must be at least 1.".to_string());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -662,33 +743,20 @@ pub struct SequenceExposure {
     pub binning: Option<u32>,
 }
 
+/// What to image: target, framing and exposures. Everything else about the night (startup,
+/// waits, cooling, guiding, teardown) comes from the rig's [`RigSessionConfig`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ObservatorySequence {
     pub name: String,
     pub target: SequenceTarget,
     pub exposures: Vec<SequenceExposure>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cool_to_c: Option<f64>,
-    pub autofocus: bool,
-    pub center: bool,
+    /// Overrides the rig's dither interval for this target; 0 turns dithering off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dither_every: Option<u32>,
-    pub park: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub guide: Option<bool>,
+    /// Overrides the rig's minimum altitude for this target.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub min_altitude_deg: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub dawn_offset_min: Option<i32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub wait_for_dusk: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub startup: Option<Vec<ObservatorySessionStep>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub on_unsafe: Option<Vec<ObservatorySessionStep>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub teardown: Option<Vec<ObservatorySessionStep>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rig_id: Option<String>,
 }
@@ -733,24 +801,9 @@ impl ObservatorySequence {
                 }
             }
         }
-        if let Some(cool) = self.cool_to_c {
-            if !(-50.0..=30.0).contains(&cool) {
-                return Err("coolToC must be between -50 and 30.".to_string());
-            }
-        }
-        if let Some(dither) = self.dither_every {
-            if dither < 1 {
-                return Err("ditherEvery must be >= 1.".to_string());
-            }
-        }
         if let Some(alt) = self.min_altitude_deg {
             if !(0.0..=90.0).contains(&alt) {
                 return Err("minAltitudeDeg must be between 0 and 90.".to_string());
-            }
-        }
-        if let Some(offset) = self.dawn_offset_min {
-            if !(-240..=240).contains(&offset) {
-                return Err("dawnOffsetMin must be between -240 and 240.".to_string());
             }
         }
         Ok(())
@@ -821,6 +874,8 @@ pub enum RigConfig {
         profile_id: String,
         #[serde(rename = "autoStart", default = "default_true")]
         auto_start: bool,
+        #[serde(default)]
+        session: RigSessionConfig,
     },
     Ascom {
         id: String,
@@ -862,6 +917,15 @@ impl RigConfig {
         }
     }
 
+    /// The session settings sequences on this rig are built from. Only NINA sequences, so the
+    /// other providers get the defaults.
+    pub fn session(&self) -> RigSessionConfig {
+        match self {
+            Self::Nina { session, .. } => session.clone(),
+            _ => RigSessionConfig::default(),
+        }
+    }
+
     pub fn with_id(&self, new_id: String) -> Self {
         let mut cloned = self.clone();
         match &mut cloned {
@@ -879,8 +943,10 @@ impl RigConfig {
                 port,
                 executable_path,
                 profile_id,
+                session,
                 ..
             } => {
+                session.validate()?;
                 *id = id.trim().to_string();
                 *name = name.trim().to_string();
                 *host = host.trim().to_string();

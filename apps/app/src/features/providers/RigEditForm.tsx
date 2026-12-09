@@ -1,4 +1,4 @@
-import type { RigConfig } from "@mission-control/protocol/settings";
+import { rigSession, type RigConfig } from "@mission-control/protocol/settings";
 import * as React from "react";
 import { View } from "react-native";
 
@@ -7,6 +7,7 @@ import { Input } from "../../components/ui/input";
 import { Label } from "../../components/ui/label";
 import { Switch } from "../../components/ui/switch";
 import { Text } from "../../components/ui/text";
+import { parseRigSessionDraft, rigSessionDraft, RigSessionFields } from "./RigSessionFields";
 
 function Field({
   label,
@@ -34,12 +35,15 @@ const parsePort = (raw: string) => {
 export function RigEditForm({
   rig,
   isDefault,
+  filters,
   busy,
   onSave,
   onCancel,
 }: {
   readonly rig: RigConfig;
   readonly isDefault: boolean;
+  /** The rig's filter names, when its wheel is connected, for labeling them. */
+  readonly filters?: ReadonlyArray<string>;
   readonly busy: boolean;
   readonly onSave: (rig: RigConfig, makeDefault: boolean) => void;
   readonly onCancel: () => void;
@@ -53,6 +57,7 @@ export function RigEditForm({
     rig.provider === "nina" ? rig.executablePath : "",
   );
   const [autoStart, setAutoStart] = React.useState(rig.provider === "nina" ? rig.autoStart : false);
+  const [sessionDraft, setSessionDraft] = React.useState(() => rigSessionDraft(rigSession(rig)));
   const [makeDefault, setMakeDefault] = React.useState(isDefault);
   const [error, setError] = React.useState<string | null>(null);
 
@@ -68,6 +73,8 @@ export function RigEditForm({
     if (rig.provider === "indi") {
       return onSave({ ...rig, name: trimmedName, host: host.trim(), port: nextPort }, makeDefault);
     }
+    const parsedSession = parseRigSessionDraft(sessionDraft);
+    if (!parsedSession.ok) return setError(parsedSession.error);
     onSave(
       {
         ...rig,
@@ -77,6 +84,7 @@ export function RigEditForm({
         profileId: profileId.trim(),
         executablePath: executablePath.trim(),
         autoStart,
+        session: parsedSession.session,
       },
       makeDefault,
     );
@@ -113,6 +121,9 @@ export function RigEditForm({
           <Text className="text-sm">Default rig</Text>
         </View>
       </View>
+      {rig.provider === "nina" ? (
+        <RigSessionFields draft={sessionDraft} onChange={setSessionDraft} filters={filters} />
+      ) : null}
       {error ? <Text className="text-xs text-destructive">{error}</Text> : null}
       <View className="flex-row justify-end gap-2">
         <Button variant="ghost" size="sm" disabled={busy} onPress={onCancel}>

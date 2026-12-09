@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
-import { ObservatorySettings } from "./settings.ts";
+import { DEFAULT_RIG_SESSION, ObservatorySettings, rigSession } from "./settings.ts";
 
 describe("observatory multi-provider settings", () => {
   const decodeSettings = Schema.decodeUnknownSync(ObservatorySettings);
@@ -47,6 +47,49 @@ describe("observatory multi-provider settings", () => {
       host: "100.64.0.10",
       port: 7624,
       devices: { mount: "EQMod Mount" },
+    });
+  });
+
+  it("fills in session defaults and keeps a rig's saved choices", () => {
+    const decoded = decodeSettings({
+      rigs: [
+        {
+          id: "a",
+          name: "Imaging",
+          provider: "nina",
+          session: { guide: false, coolToC: null, filterRoles: { "Slot 5": "ha" } },
+        },
+        { id: "b", name: "Main", provider: "nina" },
+      ],
+    });
+    expect(rigSession(decoded.rigs[0])).toEqual({
+      ...DEFAULT_RIG_SESSION,
+      guide: false,
+      coolToC: null,
+      filterRoles: { "Slot 5": "ha" },
+    });
+    expect(rigSession(decoded.rigs[1])).toEqual(DEFAULT_RIG_SESSION);
+  });
+
+  it("still decodes sequences saved with per-sequence startup and teardown", () => {
+    const decoded = decodeSettings({
+      sequences: [
+        {
+          name: "M42",
+          target: { name: "M42", raDeg: 83.8, decDeg: -5.4 },
+          exposures: [{ exposureSec: 300, count: 20 }],
+          autofocus: true,
+          center: true,
+          park: true,
+          startup: ["connectAll", "cool"],
+          teardown: ["warm"],
+        },
+      ],
+    });
+    expect(decoded.sequences[0]).toEqual({
+      name: "M42",
+      target: { name: "M42", raDeg: 83.8, decDeg: -5.4 },
+      exposures: [{ exposureSec: 300, count: 20 }],
     });
   });
 });

@@ -14,11 +14,12 @@ use crate::drivers::{
     DriverCameraStatus, DriverError, DriverMountStatus, DriverStatus, MountAction,
     ObservatoryDriver, SequenceRunAction, SideOfPier,
 };
+use crate::session::SessionOutline;
 use crate::types::{
     CameraManualCommand, DeviceConnectionAction, DeviceKind, DeviceState, DomeManualAction,
     FilterWheelManualCommand, FlatCoverState, FlatPanelManualCommand, FlatPanelStatus,
     FocuserManualCommand, FocuserStatus, IndiDeviceMap, MountManualAction,
-    ObservatoryCapabilities, ObservatoryEquipmentCommand, ObservatoryGuiding, ObservatorySequence,
+    ObservatoryCapabilities, ObservatoryEquipmentCommand, ObservatoryGuiding, ObservatorySequence, RigSessionConfig,
     Optics, Site, INDI_DEFAULT_PORT,
 };
 
@@ -1021,6 +1022,7 @@ impl ObservatoryDriver for IndiDriver {
                 can_set_temperature: Some(
                     cam_dev.is_some_and(|d| reg.get(d).and_then(|m| m.get("CCD_TEMPERATURE")).is_some()),
                 ),
+                sensor: None,
                 exposing: exp_vec.is_some_and(|v| v.state == IndiPropertyState::Busy),
             },
             filters,
@@ -1477,7 +1479,11 @@ impl ObservatoryDriver for IndiDriver {
         ))
     }
 
-    async fn load_sequence(&self, _: &ObservatorySequence) -> Result<(), DriverError> {
+    async fn load_sequence(
+        &self,
+        _: &ObservatorySequence,
+        _: &RigSessionConfig,
+    ) -> Result<SessionOutline, DriverError> {
         Err(DriverError::refused(
             "loading sequences",
             "INDI does not support loading sequences.",

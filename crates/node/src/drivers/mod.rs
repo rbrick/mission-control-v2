@@ -5,9 +5,12 @@ pub mod nina;
 use async_trait::async_trait;
 use serde::Serialize;
 
+use crate::planning::CameraSensor;
+use crate::session::SessionOutline;
 use crate::types::{
     DeviceState, FlatPanelStatus, FocuserStatus, ObservatoryCapabilities,
-    ObservatoryEquipmentCommand, ObservatoryGuiding, ObservatorySequence, Optics, Site, Target,
+    ObservatoryEquipmentCommand, ObservatoryGuiding, ObservatorySequence, Optics, RigSessionConfig,
+    Site, Target,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -45,6 +48,9 @@ pub struct DriverCameraStatus {
     pub cooler_on: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub can_set_temperature: Option<bool>,
+    /// Mono or color, when the camera says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sensor: Option<CameraSensor>,
     pub exposing: bool,
 }
 
@@ -178,7 +184,13 @@ pub trait ObservatoryDriver: Send + Sync {
     async fn mount(&self, action: MountAction) -> Result<String, DriverError>;
     async fn equipment(&self, action: ObservatoryEquipmentCommand) -> Result<String, DriverError>;
     async fn read_sequence(&self) -> Result<serde_json::Value, DriverError>;
-    async fn load_sequence(&self, sequence: &ObservatorySequence) -> Result<(), DriverError>;
+    /// Builds the sequence from the rig's session settings and loads it without starting. Returns
+    /// the resolved night in plain words.
+    async fn load_sequence(
+        &self,
+        sequence: &ObservatorySequence,
+        session: &RigSessionConfig,
+    ) -> Result<SessionOutline, DriverError>;
     async fn run_sequence(&self, action: SequenceRunAction) -> Result<(), DriverError>;
     async fn guiding(&self) -> Result<Option<ObservatoryGuiding>, DriverError>;
     async fn image(&self, index: usize) -> Result<Vec<u8>, DriverError>;

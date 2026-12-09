@@ -1,13 +1,14 @@
 use axum::http::StatusCode;
-use chrono::{DateTime, Utc};
+use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::astronomy::{allocate_exposures, plan_night, FilterRequest};
 use crate::drivers::{MountAction, SequenceRunAction};
+use crate::planning::{NightQuery, PlanExposure};
 use crate::service::{RigService, TargetsQueryParams};
 use crate::types::{
     ObservatoryCameraServerAction, ObservatoryEquipmentCommand, ObservatorySequence,
-    ObservatorySequenceCommand, ObservatoryTargetKind, ObservatoryTargetSort, Target,
+    ObservatoryTargetKind, ObservatoryTargetSort, SequenceExposure,
+    SequenceTarget, Target,
 };
 
 pub fn node_mcp_tools() -> Value {
@@ -86,30 +87,19 @@ pub fn node_mcp_tools() -> Value {
         },
         {
             "name": "mc_observatory_plan",
-            "description": "Plan a night on one target from the rig's site: resolve target coordinates, compute darkness and altitude window, Moon separation, and exposure counts.",
+            "description": "Plan tonight at the rig's site. Without `target`: astronomical darkness (start, end, minutes), Moon, and the rig's filters with their roles, the camera sensor (mono/color) and suggested filter sets. With `target`: also when it's above the minimum altitude in darkness, and an exposure plan that fills that window. Pick a filter set by id from `suggestions` and a `strategy`: `even` gives every filter the same time; `lumWeighted` gives luminance as much as the colors combined (LRGB 3:1:1:1).",
             "inputSchema": {
                 "type": "object",
-                "required": ["target", "filters"],
                 "properties": {
                     "rig": rig_prop,
-                    "target": { "type": "string" },
-                    "filters": {
-                        "type": "array",
-                        "minItems": 1,
-                        "items": {
-                            "type": "object",
-                            "required": ["name", "exposureSec"],
-                            "properties": {
-                                "name": { "type": "string" },
-                                "exposureSec": { "type": "number" },
-                                "weight": { "type": "number" }
-                            }
-                        }
-                    },
-                    "minAltitudeDeg": { "type": "number" },
-                    "from": { "type": "string" },
-                    "setupMinutes": { "type": "number" },
-                    "overheadSec": { "type": "number" }
+                    "target": { "type": "string", "description": "Target name. Omit for darkness and filters only." },
+                    "raDeg": { "type": "number", "minimum": 0, "maximum": 360 },
+                    "decDeg": { "type": "number", "minimum": -90, "maximum": 90 },
+                    "filterSet": { "type": "string", "description": "Suggestion id, e.g. lrgb, sho, hoo, dualband, osc. Defaults to the first suggestion." },
+                    "strategy": { "type": "string", "enum": ["even", "lumWeighted"] },
+                    "exposureSec": { "type": "number", "exclusiveMinimum": 0, "description": "Sub length; the rig's default when omitted." },
+                    "minAltitudeDeg": { "type": "number", "minimum": 0, "maximum": 90 },
+                    "from": { "type": "string", "description": "ISO time to plan from. Defaults to now." }
                 }
             }
         },
@@ -120,12 +110,35 @@ pub fn node_mcp_tools() -> Value {
         },
         {
             "name": "mc_observatory_sequence_load",
-            "description": "Build or select a sequence (`saved` or `sequence`) and load it without starting. On NINA with Sequencer Powerups installed, built sequences always get a When Becomes Unsafe trigger (`onUnsafe` steps, default stop guiding + home) ending in Once Safe, which undoes those steps, re-centers and resumes imaging after a roof closure.",
+            "description": "Load a sequence for one target without starting it: pass `saved` to load a saved sequence, or `target` to build one. You choose only the target, framing and exposures. The node builds the rest of the night the same way every time, from the rig's `session` settings and the equipment NINA has: connect, wait until safe, find home or park, flat panel light off and cover open, cool, wait for astronomical dark and for the target to rise, unpark, center, autofocus, guide, image with dithering, then stop guiding, close the cover, park or home, and warm. With Sequencer Powerups installed, a roof closure stops guiding, parks, and resumes once safe. To change how nights run, patch the rig's `session` with mc_observatory_config_patch; don't vary it per target. Show the user the returned `outline`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "saved": { "type": "string" },
-                    "sequence": { "type": "object" },
+                    "saved": { "type": "string", "description": "Name of a saved sequence to load." },
+                    "target": { "type": "string", "description": "Target name. Coordinates are looked up when raDeg/decDeg are omitted." },
+                    "raDeg": { "type": "number", "minimum": 0, "maximum": 360, "description": "Framing center from mc_observatory_frame, if the user framed it." },
+                    "decDeg": { "type": "number", "minimum": -90, "maximum": 90 },
+                    "positionAngleDeg": { "type": "number", "minimum": 0, "maximum": 360, "description": "Framing rotation from mc_observatory_frame." },
+                    "exposures": {
+                        "type": "array",
+                        "description": "One row per filter, imaged in order. Omit to use the filter set. Omitted counts fill tonight's window using `strategy`.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "filter": { "type": "string" },
+                                "exposureSec": { "type": "number", "exclusiveMinimum": 0 },
+                                "count": { "type": "integer", "minimum": 1 },
+                                "gain": { "type": "integer", "minimum": 0 },
+                                "binning": { "type": "integer", "minimum": 1, "maximum": 4 }
+                            }
+                        }
+                    },
+                    "filterSet": { "type": "string", "description": "Suggestion id from mc_observatory_plan (lrgb, sho, hoo, dualband, osc, ...), used when `exposures` is omitted. Defaults to the first suggestion for the target." },
+                    "strategy": { "type": "string", "enum": ["even", "lumWeighted"], "description": "How omitted counts split the night. Default even." },
+                    "exposureSec": { "type": "number", "exclusiveMinimum": 0, "description": "Sub length for rows without one; the rig's default when omitted." },
+                    "ditherEvery": { "type": "integer", "minimum": 0, "description": "Only when the user asks; overrides the rig's interval. 0 turns dithering off." },
+                    "minAltitudeDeg": { "type": "number", "minimum": 0, "maximum": 90, "description": "Only when the user asks; overrides the rig's minimum altitude." },
+                    "name": { "type": "string", "description": "Saved name. Defaults to the target name." },
                     "save": { "type": "boolean" },
                     "rig": rig_prop
                 }
@@ -216,6 +229,106 @@ async fn resolve_mcp_rig(
         ));
     }
     Ok(rigs.first().map(|r| r.id.clone()))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExposureArg {
+    filter: Option<String>,
+    exposure_sec: Option<f64>,
+    count: Option<u32>,
+    gain: Option<u32>,
+    binning: Option<u32>,
+}
+
+/// Builds a sequence from typed tool arguments: target, framing and exposures. Exposures and
+/// counts the user didn't give come from the same night plan as mc_observatory_plan.
+async fn build_sequence(
+    rig: &RigService,
+    target_name: &str,
+    args: &serde_json::Map<String, Value>,
+    rig_id: Option<&str>,
+) -> Result<ObservatorySequence, String> {
+    let num = |key: &str| args.get(key).and_then(Value::as_f64);
+    let rows: Vec<ExposureArg> = match args.get("exposures") {
+        Some(raw) => serde_json::from_value(raw.clone()).map_err(|e| format!("`exposures`: {e}"))?,
+        None => Vec::new(),
+    };
+
+    let (ra_deg, dec_deg, exposures) = if !rows.is_empty() && rows.iter().all(|r| r.count.is_some()) {
+        let session = rig.rig_session(rig_id).await.map_err(|e| e.detail().to_string())?;
+        let target = match (num("raDeg"), num("decDeg")) {
+            (Some(ra_deg), Some(dec_deg)) => Target { name: target_name.to_string(), ra_deg, dec_deg },
+            (None, None) => rig.target(target_name).await?,
+            _ => return Err("Give both `raDeg` and `decDeg`, or neither.".into()),
+        };
+        let default_exposure = num("exposureSec").unwrap_or(f64::from(session.exposure_sec));
+        let exposures = rows
+            .into_iter()
+            .map(|row| SequenceExposure {
+                exposure_sec: row.exposure_sec.unwrap_or(default_exposure),
+                filter: row.filter.map(|f| f.trim().to_string()).filter(|f| !f.is_empty()),
+                count: row.count.unwrap_or(1),
+                gain: row.gain,
+                binning: row.binning,
+            })
+            .collect();
+        (target.ra_deg, target.dec_deg, exposures)
+    } else {
+        let mut query: NightQuery =
+            serde_json::from_value(Value::Object(args.clone())).map_err(|e| e.to_string())?;
+        query.target = Some(target_name.to_string());
+        query.exposures = (!rows.is_empty()).then(|| {
+            rows.iter()
+                .map(|r| PlanExposure { filter: r.filter.clone(), exposure_sec: r.exposure_sec, count: r.count })
+                .collect()
+        });
+        let report = rig.night_plan(query, rig_id).await.map_err(|e| e.detail().to_string())?;
+        let target = report.target.ok_or("The target couldn't be planned.")?;
+        let plan = report.plan.ok_or_else(|| {
+            format!(
+                "{} Give a `count` for each exposure to load it anyway.",
+                report.problem.unwrap_or_else(|| "There's no imaging window tonight.".into())
+            )
+        })?;
+        let exposures = plan
+            .exposures
+            .into_iter()
+            .enumerate()
+            .map(|(i, planned)| SequenceExposure {
+                filter: planned.filter,
+                exposure_sec: planned.exposure_sec,
+                count: planned.count,
+                gain: rows.get(i).and_then(|r| r.gain),
+                binning: rows.get(i).and_then(|r| r.binning),
+            })
+            .collect();
+        (target.ra_deg, target.dec_deg, exposures)
+    };
+
+    let name = args
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(target_name)
+        .to_string();
+    Ok(ObservatorySequence {
+        name,
+        target: SequenceTarget {
+            name: target_name.to_string(),
+            ra_deg,
+            dec_deg,
+            position_angle_deg: num("positionAngleDeg"),
+        },
+        exposures,
+        dither_every: args
+            .get("ditherEvery")
+            .and_then(Value::as_u64)
+            .map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
+        min_altitude_deg: num("minAltitudeDeg"),
+        rig_id: rig_id.map(str::to_string),
+    })
 }
 
 async fn call_node_tool(
@@ -370,78 +483,14 @@ async fn call_node_tool(
             Ok(json!({ "block": format!("```mc-frame\n{payload}\n```") }))
         }
         "mc_observatory_plan" => {
-            let target_name = args
-                .get("target")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| "`target` is required.".to_string())?;
-            let raw_filters = args
-                .get("filters")
-                .cloned()
-                .ok_or_else(|| "`filters` is required.".to_string())?;
-            let filters: Vec<FilterRequest> =
-                serde_json::from_value(raw_filters).map_err(|e| e.to_string())?;
-            if filters.is_empty()
-                || filters
-                    .iter()
-                    .any(|f| f.name.trim().is_empty() || !f.exposure_sec.is_finite() || f.exposure_sec <= 0.0)
-            {
-                return Err("`filters` must contain non-empty items with exposureSec > 0.".into());
-            }
-            let from = match args.get("from").and_then(|v| v.as_str()) {
-                Some(raw) => DateTime::parse_from_rfc3339(raw)
-                    .map(|dt| dt.with_timezone(&Utc))
-                    .map_err(|_| format!("`from` is not an ISO time: {raw}"))?,
-                None => Utc::now(),
-            };
             let target_rig = resolve_mcp_rig(rig, args.get("rig"), false).await?;
-            let status = rig
-                .driver_status(target_rig.as_deref())
+            let query: NightQuery =
+                serde_json::from_value(Value::Object(args.clone())).map_err(|e| e.to_string())?;
+            let report = rig
+                .night_plan(query, target_rig.as_deref())
                 .await
                 .map_err(|e| e.detail().to_string())?;
-            let site = status.inner.site.ok_or_else(|| {
-                "Connect the mount so its site coordinates are known, then plan again.".to_string()
-            })?;
-            let target = rig.target(target_name).await?;
-            let min_alt = args
-                .get("minAltitudeDeg")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(30.0);
-            let setup_minutes = args
-                .get("setupMinutes")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(15.0);
-            let overhead_sec = args
-                .get("overheadSec")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(8.0);
-            let night = plan_night(&site, &target, from, min_alt);
-            let exposures = allocate_exposures(
-                night.window.as_ref().map(|w| w.minutes).unwrap_or(0.0),
-                &filters,
-                setup_minutes,
-                overhead_sec,
-            );
-            Ok(json!({
-                "target": target,
-                "site": site,
-                "dark": night.dark.map(|(s, e)| json!({
-                    "start": s.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-                    "end": e.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-                })),
-                "window": night.window.map(|w| json!({
-                    "start": w.start.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-                    "end": w.end.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-                    "minutes": w.minutes.round(),
-                    "peakAltitudeDeg": (w.peak_altitude_deg * 10.0).round() / 10.0,
-                })),
-                "moon": {
-                    "illumination": (night.moon_illumination * 100.0).round() / 100.0,
-                    "separationDeg": night.moon_separation_deg.round(),
-                },
-                "exposures": exposures,
-            }))
+            serde_json::to_value(report).map_err(|e| e.to_string())
         }
         "mc_observatory_sequence_read" => {
             let target_rig = resolve_mcp_rig(rig, args.get("rig"), false).await?;
@@ -453,32 +502,37 @@ async fn call_node_tool(
         }
         "mc_observatory_sequence_load" => {
             let saved = args.get("saved").and_then(|v| v.as_str());
-            let raw_seq = args.get("sequence");
-            if saved.is_some() == raw_seq.is_some() {
-                return Err("Give exactly one of `saved` or `sequence`.".into());
+            let target = args
+                .get("target")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if saved.is_some() == target.is_some() {
+                return Err("Give exactly one of `saved` or `target`.".into());
             }
             let target_rig = resolve_mcp_rig(rig, args.get("rig"), false).await?;
-            if let Some(name) = saved {
-                rig.sequence_command(
-                    ObservatorySequenceCommand::Load {
-                        name: name.to_string(),
-                    },
-                    target_rig.as_deref(),
-                )
-                .await?;
-                return Ok(json!({ "loaded": name }));
-            }
-            let mut seq: ObservatorySequence =
-                serde_json::from_value(raw_seq.unwrap().clone()).map_err(|e| e.to_string())?;
-            if seq.rig_id.is_none() {
-                seq.rig_id = target_rig.clone();
-            }
-            let save = args.get("save").and_then(|v| v.as_bool()) != Some(false);
-            let loaded = rig
+            let (seq, save) = match (saved, target) {
+                (Some(name), _) => {
+                    let cfg = rig.get_config().await?;
+                    let seq = cfg
+                        .observatory
+                        .sequences
+                        .into_iter()
+                        .find(|s| s.name == name)
+                        .ok_or_else(|| format!("No saved sequence is named \"{name}\"."))?;
+                    (seq, false)
+                }
+                (None, Some(target)) => {
+                    let seq = build_sequence(rig, target, args, target_rig.as_deref()).await?;
+                    (seq, args.get("save").and_then(|v| v.as_bool()) != Some(false))
+                }
+                (None, None) => unreachable!(),
+            };
+            let (loaded, outline) = rig
                 .load_sequence_object(seq, target_rig.as_deref(), save)
                 .await
                 .map_err(|e| e.detail().to_string())?;
-            Ok(json!({ "loaded": loaded.name }))
+            Ok(json!({ "loaded": loaded.name, "sequence": loaded, "outline": outline }))
         }
         "mc_observatory_sequence_run" => {
             let action = match args.get("action").and_then(|v| v.as_str()) {

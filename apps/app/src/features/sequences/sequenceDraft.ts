@@ -1,69 +1,4 @@
-import type {
-  ObservatorySequence,
-  ObservatorySessionStep,
-} from "@mission-control/protocol/settings";
-
-export const OBSERVATORY_SESSION_STEPS: ReadonlyArray<ObservatorySessionStep> = [
-  "connectSafetyMonitor",
-  "waitUntilSafe",
-  "connectAll",
-  "cool",
-  "openCover",
-  "disconnectFlatPanel",
-  "findHome",
-  "unpark",
-  "park",
-  "warm",
-  "connectFlatPanel",
-  "closeCover",
-  "stopGuiding",
-  "stopTracking",
-  "waitForDawn",
-  "disconnectAll",
-];
-
-/** A typical night: safe to open, devices up, cover open, camera cold, mount ready. */
-const DEFAULT_STARTUP: ReadonlyArray<ObservatorySessionStep> = [
-  "connectSafetyMonitor",
-  "waitUntilSafe",
-  "connectAll",
-  "findHome",
-  "openCover",
-  "disconnectFlatPanel",
-  "cool",
-  "unpark",
-];
-
-/** Stop, cover the scope, wait out the night, warm up, then free the devices. */
-const DEFAULT_TEARDOWN: ReadonlyArray<ObservatorySessionStep> = [
-  "stopGuiding",
-  "stopTracking",
-  "connectFlatPanel",
-  "closeCover",
-  "findHome",
-  "waitForDawn",
-  "warm",
-  "disconnectAll",
-];
-
-export const SESSION_STEP_LABELS: Record<ObservatorySessionStep, string> = {
-  connectSafetyMonitor: "Connect safety monitor",
-  waitUntilSafe: "Wait until safe",
-  stopGuiding: "Stop guiding",
-  stopTracking: "Stop tracking",
-  waitForDawn: "Wait for nautical dawn",
-  connectAll: "Connect all devices",
-  disconnectAll: "Disconnect all devices",
-  connectFlatPanel: "Connect flat panel",
-  disconnectFlatPanel: "Disconnect flat panel",
-  openCover: "Open cover",
-  closeCover: "Close cover",
-  findHome: "Find home",
-  unpark: "Unpark mount",
-  park: "Park mount",
-  cool: "Cool camera",
-  warm: "Warm camera",
-};
+import type { ObservatorySequence } from "@mission-control/protocol/settings";
 
 export interface ExposureRowDraft {
   readonly id: string;
@@ -74,6 +9,7 @@ export interface ExposureRowDraft {
   readonly binning: string;
 }
 
+/** The per-target part of a sequence. Startup, waits, cooling, guiding and teardown come from the rig. */
 export interface SequenceDraft {
   readonly name: string;
   readonly targetName: string;
@@ -81,18 +17,10 @@ export interface SequenceDraft {
   readonly decDeg: string;
   readonly positionAngleDeg: string;
   readonly exposures: ReadonlyArray<ExposureRowDraft>;
-  readonly coolToC: string;
+  /** Blank uses the rig's interval. */
   readonly ditherEvery: string;
-  readonly autofocus: boolean;
-  readonly center: boolean;
-  readonly park: boolean;
-  readonly guide: boolean;
+  /** Blank uses the rig's minimum altitude. */
   readonly minAltitudeDeg: string;
-  readonly waitForDusk: boolean;
-  readonly dawnOffsetMin: string;
-  readonly startup: ReadonlyArray<ObservatorySessionStep>;
-  readonly teardown: ReadonlyArray<ObservatorySessionStep>;
-  readonly onUnsafe: ReadonlyArray<ObservatorySessionStep>;
 }
 
 export type SequenceDraftError =
@@ -107,42 +35,34 @@ export type SequenceDraftError =
   | { readonly code: "invalidCount"; readonly row: number }
   | { readonly code: "invalidGain"; readonly row: number }
   | { readonly code: "invalidBinning"; readonly row: number }
-  | { readonly code: "invalidCoolToC" }
   | { readonly code: "invalidDitherEvery" }
-  | { readonly code: "invalidMinAltitude" }
-  | { readonly code: "invalidDawnOffset" };
+  | { readonly code: "invalidMinAltitude" };
 
-export function emptyExposureRowDraft(filter = "", id = "row-1"): ExposureRowDraft {
+export function emptyExposureRowDraft(
+  filter = "",
+  id = "row-1",
+  exposureSec = 300,
+): ExposureRowDraft {
   return {
     id,
     filter,
-    exposureSec: "300",
+    exposureSec: String(exposureSec),
     count: "20",
     gain: "",
     binning: "",
   };
 }
 
-export function emptySequenceDraft(defaultFilter?: string): SequenceDraft {
+export function emptySequenceDraft(defaultFilter?: string, exposureSec?: number): SequenceDraft {
   return {
     name: "",
     targetName: "",
     raDeg: "",
     decDeg: "",
     positionAngleDeg: "",
-    exposures: [emptyExposureRowDraft(defaultFilter ?? "")],
-    coolToC: "-10",
-    ditherEvery: "3",
-    autofocus: true,
-    center: true,
-    park: true,
-    guide: true,
-    minAltitudeDeg: "25",
-    waitForDusk: true,
-    dawnOffsetMin: "10",
-    startup: DEFAULT_STARTUP,
-    teardown: DEFAULT_TEARDOWN,
-    onUnsafe: ["stopGuiding", "findHome"],
+    exposures: [emptyExposureRowDraft(defaultFilter ?? "", "row-1", exposureSec)],
+    ditherEvery: "",
+    minAltitudeDeg: "",
   };
 }
 
@@ -164,18 +84,8 @@ export function sequenceToDraft(sequence: ObservatorySequence): SequenceDraft {
       gain: row.gain === undefined ? "" : String(row.gain),
       binning: row.binning === undefined ? "" : String(row.binning),
     })),
-    coolToC: sequence.coolToC === undefined ? "" : String(sequence.coolToC),
     ditherEvery: sequence.ditherEvery === undefined ? "" : String(sequence.ditherEvery),
-    autofocus: sequence.autofocus,
-    center: sequence.center,
-    park: sequence.park,
-    guide: sequence.guide === true,
     minAltitudeDeg: sequence.minAltitudeDeg === undefined ? "" : String(sequence.minAltitudeDeg),
-    waitForDusk: sequence.waitForDusk === true,
-    dawnOffsetMin: sequence.dawnOffsetMin === undefined ? "" : String(sequence.dawnOffsetMin),
-    startup: sequence.startup ?? [],
-    teardown: sequence.teardown ?? [],
-    onUnsafe: sequence.onUnsafe ?? [],
   };
 }
 
@@ -275,12 +185,7 @@ export function parseSequenceDraft(
     });
   }
 
-  const coolToC = parseOptionalNumberField(draft.coolToC);
-  if (coolToC === null || (coolToC !== undefined && (coolToC < -50 || coolToC > 30))) {
-    return { ok: false, error: { code: "invalidCoolToC" } };
-  }
-
-  const ditherEvery = parseOptionalIntField(draft.ditherEvery, 1);
+  const ditherEvery = parseOptionalIntField(draft.ditherEvery, 0);
   if (ditherEvery === null) {
     return { ok: false, error: { code: "invalidDitherEvery" } };
   }
@@ -291,11 +196,6 @@ export function parseSequenceDraft(
     (minAltitudeDeg !== undefined && (minAltitudeDeg < 0 || minAltitudeDeg > 90))
   ) {
     return { ok: false, error: { code: "invalidMinAltitude" } };
-  }
-
-  const dawnOffsetMin = parseOptionalIntField(draft.dawnOffsetMin, -240, 240);
-  if (dawnOffsetMin === null) {
-    return { ok: false, error: { code: "invalidDawnOffset" } };
   }
 
   return {
@@ -309,18 +209,8 @@ export function parseSequenceDraft(
         ...(positionAngleDeg === undefined ? {} : { positionAngleDeg }),
       },
       exposures,
-      ...(coolToC === undefined ? {} : { coolToC }),
-      autofocus: draft.autofocus,
-      center: draft.center,
       ...(ditherEvery === undefined ? {} : { ditherEvery }),
-      park: draft.park,
-      ...(draft.guide ? { guide: true } : {}),
       ...(minAltitudeDeg === undefined ? {} : { minAltitudeDeg }),
-      ...(draft.waitForDusk ? { waitForDusk: true } : {}),
-      ...(dawnOffsetMin === undefined ? {} : { dawnOffsetMin }),
-      ...(draft.startup.length === 0 ? {} : { startup: [...draft.startup] }),
-      ...(draft.teardown.length === 0 ? {} : { teardown: [...draft.teardown] }),
-      ...(draft.onUnsafe.length === 0 ? {} : { onUnsafe: [...draft.onUnsafe] }),
     },
   };
 }
@@ -349,14 +239,10 @@ export function formatSequenceDraftError(error: SequenceDraftError): string {
       return `Exposure ${error.row} gain must be a whole number of 0 or greater.`;
     case "invalidBinning":
       return `Exposure ${error.row} binning must be a whole number from 1 to 4.`;
-    case "invalidCoolToC":
-      return "Camera cooling temperature must be between -50 and 30 °C.";
     case "invalidDitherEvery":
-      return "Dither interval must be a whole number of at least 1 frame.";
+      return "Dither interval must be a whole number of frames; 0 turns dithering off.";
     case "invalidMinAltitude":
       return "Minimum altitude must be between 0 and 90°.";
-    case "invalidDawnOffset":
-      return "Dawn offset must be a whole number of minutes from -240 to 240.";
   }
 }
 
@@ -392,20 +278,4 @@ export function findLoadedSavedSequenceName(
   if (byName !== undefined) return byName.name;
   const byTarget = sequences.filter((sequence) => sequence.target.name === loadedSequenceName);
   return byTarget.length === 1 ? byTarget[0]!.name : undefined;
-}
-
-export function moveSessionStep(
-  steps: ReadonlyArray<ObservatorySessionStep>,
-  index: number,
-  direction: -1 | 1,
-): ReadonlyArray<ObservatorySessionStep> {
-  const nextIndex = index + direction;
-  if (index < 0 || index >= steps.length || nextIndex < 0 || nextIndex >= steps.length) {
-    return steps;
-  }
-  const copy = [...steps];
-  const current = copy[index]!;
-  copy[index] = copy[nextIndex]!;
-  copy[nextIndex] = current;
-  return copy;
 }

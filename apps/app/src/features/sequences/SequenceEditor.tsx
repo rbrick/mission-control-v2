@@ -1,8 +1,9 @@
-import type {
-  ObservatorySequence,
-  ObservatorySessionStep,
+import {
+  DEFAULT_RIG_SESSION,
+  type ObservatorySequence,
+  type RigSessionConfig,
 } from "@mission-control/protocol/settings";
-import { ArrowDown, ArrowUp, Plus, Trash2, X } from "lucide-react-native";
+import { Plus, Trash2 } from "lucide-react-native";
 import * as React from "react";
 import { View } from "react-native";
 
@@ -11,16 +12,13 @@ import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
 import { Label } from "../../components/ui/label";
-import { Switch } from "../../components/ui/switch";
 import { Text } from "../../components/ui/text";
 import { FramingView } from "../framing/FramingView";
+import { TonightPanel } from "./TonightPanel";
 import {
   emptyExposureRowDraft,
   formatSequenceDraftError,
-  moveSessionStep,
-  OBSERVATORY_SESSION_STEPS,
   parseSequenceDraft,
-  SESSION_STEP_LABELS,
   type ExposureRowDraft,
   type SequenceDraft,
 } from "./sequenceDraft";
@@ -46,103 +44,13 @@ function Field({
   );
 }
 
-function Toggle({
-  label,
-  checked,
-  onChange,
-}: {
-  readonly label: string;
-  readonly checked: boolean;
-  readonly onChange: (next: boolean) => void;
-}) {
-  return (
-    <View className="flex-row items-center gap-2">
-      <Switch checked={checked} onCheckedChange={onChange} />
-      <Text className="text-sm">{label}</Text>
-    </View>
-  );
-}
-
-function StepListEditor({
-  title,
-  hint,
-  steps,
-  onChange,
-}: {
-  readonly title: string;
-  readonly hint?: string;
-  readonly steps: ReadonlyArray<ObservatorySessionStep>;
-  readonly onChange: (next: ReadonlyArray<ObservatorySessionStep>) => void;
-}) {
-  const [adding, setAdding] = React.useState(false);
-  return (
-    <View className="min-w-64 flex-1 gap-1.5 rounded-lg border border-border bg-muted/20 p-2.5">
-      <View className="flex-row items-center justify-between gap-2">
-        <Text className="text-xs font-semibold">{title}</Text>
-        <Button variant="outline" size="sm" onPress={() => setAdding((prev) => !prev)}>
-          {adding ? <X size={12} color="#a1a1aa" /> : <Plus size={12} color="#a1a1aa" />}
-          <Text>{adding ? "Done" : "Add step"}</Text>
-        </Button>
-      </View>
-      {hint ? <Text className="text-xs text-muted-foreground">{hint}</Text> : null}
-      {adding ? (
-        <View className="flex-row flex-wrap gap-1">
-          {OBSERVATORY_SESSION_STEPS.map((step) => (
-            <Button key={step} variant="secondary" size="sm" onPress={() => onChange([...steps, step])}>
-              <Text>{SESSION_STEP_LABELS[step]}</Text>
-            </Button>
-          ))}
-        </View>
-      ) : null}
-      {steps.length === 0 ? (
-        <Text className="text-xs text-muted-foreground">Uses default steps.</Text>
-      ) : (
-        steps.map((step, index) => (
-          <View
-            // Steps can repeat, so the position is part of the key.
-            key={`${step}-${index}`}
-            className="flex-row items-center gap-1 rounded bg-background/60 px-2 py-1"
-          >
-            <Text className="w-5 font-mono text-xs text-muted-foreground">{`${index + 1}.`}</Text>
-            <Text className="flex-1 text-xs" numberOfLines={1}>
-              {SESSION_STEP_LABELS[step]}
-            </Text>
-            <Button
-              variant="ghost"
-              size="icon"
-              disabled={index === 0}
-              onPress={() => onChange(moveSessionStep(steps, index, -1))}
-            >
-              <ArrowUp size={12} color="#a1a1aa" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              disabled={index === steps.length - 1}
-              onPress={() => onChange(moveSessionStep(steps, index, 1))}
-            >
-              <ArrowDown size={12} color="#a1a1aa" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              onPress={() => onChange(steps.filter((_, i) => i !== index))}
-            >
-              <Trash2 size={12} color="#a1a1aa" />
-            </Button>
-          </View>
-        ))
-      )}
-    </View>
-  );
-}
-
 /** Creates or edits a saved sequence; "Save" stores it on the node, "Save & load" also hands it to the sequencer. */
 export function SequenceEditor({
   initial,
   editingName,
   existingNames,
   filters,
+  session = DEFAULT_RIG_SESSION,
   canLoad,
   onSave,
   onCancel,
@@ -151,6 +59,8 @@ export function SequenceEditor({
   readonly editingName?: string | undefined;
   readonly existingNames: ReadonlyArray<string>;
   readonly filters: ReadonlyArray<string>;
+  /** The rig's session settings, shown as the defaults the overrides fall back to. */
+  readonly session?: RigSessionConfig | undefined;
   readonly canLoad: boolean;
   readonly onSave: (sequence: ObservatorySequence, load: boolean) => Promise<void>;
   readonly onCancel: () => void;
@@ -180,6 +90,10 @@ export function SequenceEditor({
         }
       : null;
 
+  const minAltitudeNumber = Number(draft.minAltitudeDeg);
+  const minAltitudeOverride =
+    draft.minAltitudeDeg.trim() !== "" && Number.isFinite(minAltitudeNumber) ? minAltitudeNumber : undefined;
+
   const save = async (load: boolean) => {
     const parsed = parseSequenceDraft(draft, existingNames, editingName);
     if (!parsed.ok) {
@@ -202,7 +116,7 @@ export function SequenceEditor({
       <CardHeader className="pb-3">
         <CardTitle>{editingName ? `Edit ${editingName}` : "New sequence"}</CardTitle>
         <CardDescription>
-          Frame the target, set exposures per filter, and choose how the night starts and ends.
+          Frame the target and set exposures per filter.
         </CardDescription>
       </CardHeader>
       <CardContent className="gap-4">
@@ -243,6 +157,25 @@ export function SequenceEditor({
             onChange={(v) => set("positionAngleDeg", v)}
           />
         </View>
+
+        <TonightPanel
+          targetName={draft.targetName}
+          raDeg={framing ? framing.raDeg : null}
+          decDeg={framing ? framing.decDeg : null}
+          minAltitudeDeg={minAltitudeOverride}
+          onApply={(rows) =>
+            set(
+              "exposures",
+              rows.map((row) => {
+                rowCounter.current += 1;
+                return {
+                  ...emptyExposureRowDraft(row.filter, `row-${rowCounter.current}`, row.exposureSec),
+                  count: String(row.count),
+                };
+              }),
+            )
+          }
+        />
 
         <View className="gap-2">
           <Text className="text-sm font-semibold">Exposures</Text>
@@ -299,7 +232,7 @@ export function SequenceEditor({
                     rowCounter.current += 1;
                     set("exposures", [
                       ...draft.exposures,
-                      emptyExposureRowDraft(filter, `row-${rowCounter.current}`),
+                      emptyExposureRowDraft(filter, `row-${rowCounter.current}`, session.exposureSec),
                     ]);
                   }}
                 >
@@ -317,7 +250,7 @@ export function SequenceEditor({
                 rowCounter.current += 1;
                 set("exposures", [
                   ...draft.exposures,
-                  emptyExposureRowDraft("", `row-${rowCounter.current}`),
+                  emptyExposureRowDraft("", `row-${rowCounter.current}`, session.exposureSec),
                 ]);
               }}
             >
@@ -328,41 +261,23 @@ export function SequenceEditor({
         </View>
 
         <View className="flex-row flex-wrap gap-2">
-          <Field label="Cool to (°C)" value={draft.coolToC} onChange={(v) => set("coolToC", v)} />
           <Field
             label="Dither every (frames)"
             value={draft.ditherEvery}
             onChange={(v) => set("ditherEvery", v)}
+            placeholder={`Rig: ${session.guide && session.ditherEvery > 0 ? session.ditherEvery : "off"}`}
           />
           <Field
             label="Min altitude (°)"
             value={draft.minAltitudeDeg}
             onChange={(v) => set("minAltitudeDeg", v)}
-          />
-          <Field
-            label="Dawn offset (min)"
-            value={draft.dawnOffsetMin}
-            onChange={(v) => set("dawnOffsetMin", v)}
+            placeholder={`Rig: ${session.waitForTarget ? session.minAltitudeDeg : "none"}`}
           />
         </View>
-        <View className="flex-row flex-wrap gap-x-5 gap-y-2">
-          <Toggle label="Autofocus" checked={draft.autofocus} onChange={(v) => set("autofocus", v)} />
-          <Toggle label="Plate-solve & center" checked={draft.center} onChange={(v) => set("center", v)} />
-          <Toggle label="Guide" checked={draft.guide} onChange={(v) => set("guide", v)} />
-          <Toggle label="Wait for dusk" checked={draft.waitForDusk} onChange={(v) => set("waitForDusk", v)} />
-          <Toggle label="Park at end" checked={draft.park} onChange={(v) => set("park", v)} />
-        </View>
-
-        <View className="flex-row flex-wrap gap-2">
-          <StepListEditor title="Startup" steps={draft.startup} onChange={(v) => set("startup", v)} />
-          <StepListEditor
-            title="If unsafe"
-            hint="Needs Sequencer Powerups in NINA. When the roof closes these run, then once it's safe the rig undoes them, re-centers and keeps imaging."
-            steps={draft.onUnsafe}
-            onChange={(v) => set("onUnsafe", v)}
-          />
-          <StepListEditor title="Teardown" steps={draft.teardown} onChange={(v) => set("teardown", v)} />
-        </View>
+        <Text className="text-xs text-muted-foreground">
+          Startup, waiting for darkness, cooling, guiding and teardown come from the rig's session
+          settings, so every target runs the same way. Change them under Providers.
+        </Text>
 
         {error ? (
           <Alert variant="destructive">

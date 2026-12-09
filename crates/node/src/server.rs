@@ -25,6 +25,7 @@ use crate::http::{
 };
 use crate::mcp::handle_mcp_request;
 use crate::pairing::{pairing_router, NodeActivity, PairingState, PAIRING_PATH};
+use crate::planning::NightQuery;
 use crate::service::{RigService, TargetsQueryParams};
 use crate::types::{
     ObservatoryCameraServerAction,
@@ -377,6 +378,21 @@ async fn sequence_handler(
     }
 }
 
+async fn night_plan_handler(
+    State(state): State<AppState>,
+    Query(params): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Response {
+    let query: NightQuery = match parse_json_body(&body) {
+        Ok(q) => q,
+        Err(resp) => return resp,
+    };
+    match state.rig.night_plan(query, rig_id_param(&params)).await {
+        Ok(report) => json_ok(report),
+        Err(err) => driver_error_response(err),
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SequenceLoadBody {
@@ -399,7 +415,7 @@ async fn sequence_load_handler(
         .load_sequence_object(payload.sequence, rig_id_param(&params), save)
         .await
     {
-        Ok(loaded) => json_ok(json!({ "loaded": loaded.name })),
+        Ok((loaded, outline)) => json_ok(json!({ "loaded": loaded.name, "outline": outline })),
         Err(err) => driver_error_response(err),
     }
 }
@@ -645,6 +661,7 @@ pub async fn start_node_http_server(opts: ServerOptions) -> Result<StartedNodeSe
         .route("/api/observatory/auto-setup", post(auto_setup_handler))
         .route("/api/observatory/targets", get(targets_handler))
         .route("/api/observatory/target", get(target_handler))
+        .route("/api/observatory/night-plan", post(night_plan_handler))
         .route("/api/observatory/image", get(image_handler))
         .route("/api/observatory/sequence-state", get(sequence_state_handler))
         .route("/api/observatory/sequence", post(sequence_handler))

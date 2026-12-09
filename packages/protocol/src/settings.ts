@@ -7,27 +7,74 @@ const TrimmedNonEmptyString = Schema.Trim.check(Schema.isMinLength(1));
 export const NINA_DEFAULT_API_PORT = 1888;
 export const INDI_DEFAULT_PORT = 7624;
 
-export const ObservatorySessionStep = Schema.Literals([
-  "connectSafetyMonitor",
-  "waitUntilSafe",
-  "connectAll",
-  "disconnectAll",
-  "connectFlatPanel",
-  "disconnectFlatPanel",
-  "openCover",
-  "closeCover",
-  "findHome",
-  "unpark",
-  "park",
-  "cool",
-  "warm",
-  "stopGuiding",
-  "stopTracking",
-  "waitForDawn",
+export const FilterRole = Schema.Literals([
+  "luminance",
+  "red",
+  "green",
+  "blue",
+  "ha",
+  "oiii",
+  "sii",
+  "dualBand",
+  "broadband",
+  "dark",
+  "other",
 ]);
-export type ObservatorySessionStep = typeof ObservatorySessionStep.Type;
+export type FilterRole = typeof FilterRole.Type;
 
-/** A reusable imaging plan for one target, which a sequencing provider converts into its native format. */
+export const MountPosition = Schema.Literals(["home", "park", "none"]);
+export type MountPosition = typeof MountPosition.Type;
+
+/**
+ * How a rig runs every night, independent of the target. Sequences built for the rig always
+ * start, wait and tear down this way; the node drops steps for equipment the rig doesn't have.
+ */
+export const RigSessionConfig = Schema.Struct({
+  startPosition: MountPosition.pipe(Schema.withDecodingDefaultKey(Effect.succeed("home" as const))),
+  endPosition: MountPosition.pipe(Schema.withDecodingDefaultKey(Effect.succeed("park" as const))),
+  coolToC: Schema.optionalKey(
+    Schema.NullOr(Schema.Int.check(Schema.isBetween({ minimum: -50, maximum: 30 }))),
+  ),
+  warmAtEnd: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(true))),
+  waitForDark: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(true))),
+  waitForTarget: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(true))),
+  minAltitudeDeg: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 90 })).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(30)),
+  ),
+  guide: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(true))),
+  ditherEvery: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(3)),
+  ),
+  autofocus: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(true))),
+  center: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(true))),
+  exposureSec: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(300)),
+  ),
+  /** Roles for filters whose names don't say what they are, keyed by filter name. */
+  filterRoles: Schema.optionalKey(Schema.Record(Schema.String, FilterRole)),
+});
+export type RigSessionConfig = typeof RigSessionConfig.Type;
+
+/** What the node uses when a rig has no session settings saved. */
+export const DEFAULT_RIG_SESSION: RigSessionConfig = {
+  startPosition: "home",
+  endPosition: "park",
+  coolToC: -10,
+  warmAtEnd: true,
+  waitForDark: true,
+  waitForTarget: true,
+  minAltitudeDeg: 30,
+  guide: true,
+  ditherEvery: 3,
+  autofocus: true,
+  center: true,
+  exposureSec: 300,
+};
+
+/**
+ * What to image: target, framing and exposures. The rest of the night comes from the rig's
+ * session settings, so the same target always runs the same way on the same rig.
+ */
 export const ObservatorySequence = Schema.Struct({
   name: TrimmedNonEmptyString,
   target: Schema.Struct({
@@ -47,25 +94,23 @@ export const ObservatorySequence = Schema.Struct({
       binning: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 4 }))),
     }),
   ).check(Schema.isMinLength(1)),
-  coolToC: Schema.optionalKey(Schema.Number.check(Schema.isBetween({ minimum: -50, maximum: 30 }))),
-  autofocus: Schema.Boolean,
-  center: Schema.Boolean,
-  ditherEvery: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
-  park: Schema.Boolean,
-  guide: Schema.optionalKey(Schema.Boolean),
+  /** Overrides the rig's dither interval; 0 turns dithering off. */
+  ditherEvery: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  /** Overrides the rig's minimum altitude. */
   minAltitudeDeg: Schema.optionalKey(
     Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 90 })),
   ),
-  dawnOffsetMin: Schema.optionalKey(
-    Schema.Int.check(Schema.isBetween({ minimum: -240, maximum: 240 })),
-  ),
-  waitForDusk: Schema.optionalKey(Schema.Boolean),
-  startup: Schema.optionalKey(Schema.Array(ObservatorySessionStep)),
-  onUnsafe: Schema.optionalKey(Schema.Array(ObservatorySessionStep)),
-  teardown: Schema.optionalKey(Schema.Array(ObservatorySessionStep)),
   rigId: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type ObservatorySequence = typeof ObservatorySequence.Type;
+
+/** The night a loaded sequence will run, in plain words. */
+export interface SessionOutline {
+  readonly startup: ReadonlyArray<string>;
+  readonly target: ReadonlyArray<string>;
+  readonly onUnsafe: ReadonlyArray<string>;
+  readonly teardown: ReadonlyArray<string>;
+}
 
 export const AscomDeviceMap = Schema.Struct({
   telescope: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
@@ -105,6 +150,7 @@ export const NinaRigConfig = Schema.Struct({
   executablePath: TrimmedString.pipe(Schema.withDecodingDefaultKey(Effect.succeed(""))),
   profileId: TrimmedString.pipe(Schema.withDecodingDefaultKey(Effect.succeed(""))),
   autoStart: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(true))),
+  session: Schema.optionalKey(RigSessionConfig),
 });
 export type NinaRigConfig = typeof NinaRigConfig.Type;
 
@@ -178,3 +224,10 @@ export const DEFAULT_OBSERVATORY_SETTINGS: ObservatorySettings = {
   },
   sequences: [],
 };
+
+/** The session settings sequences on `rig` are built from; only NINA rigs sequence. */
+export function rigSession(rig: RigConfig | undefined): RigSessionConfig {
+  return rig?.provider === "nina" && rig.session !== undefined
+    ? { ...DEFAULT_RIG_SESSION, ...rig.session }
+    : DEFAULT_RIG_SESSION;
+}

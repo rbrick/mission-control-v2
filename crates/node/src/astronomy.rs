@@ -472,19 +472,26 @@ pub struct NightPlan {
     pub moon_separation_deg: f64,
 }
 
+/// Astronomical darkness from `from` (or the next dusk if it's light) until dawn; `None` when the
+/// Sun doesn't get 18° below the horizon in the next day, as in high-latitude summers.
+pub fn astronomical_dark(site: &Site, from: DateTime<Utc>) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+    let start = if sun_altitude_at(site, from) <= ASTRONOMICAL_TWILIGHT_DEG {
+        from
+    } else {
+        search_sun_altitude(site, -1, from, 1, ASTRONOMICAL_TWILIGHT_DEG)?
+    };
+    let end = search_sun_altitude(site, 1, start, 1, ASTRONOMICAL_TWILIGHT_DEG)?;
+    Some((start, end))
+}
+
 pub fn plan_night(
     site: &Site,
     target: &Target,
     from: DateTime<Utc>,
     min_altitude_deg: f64,
 ) -> NightPlan {
-    let dark_start = if sun_altitude_at(site, from) <= ASTRONOMICAL_TWILIGHT_DEG {
-        Some(from)
-    } else {
-        search_sun_altitude(site, -1, from, 1, ASTRONOMICAL_TWILIGHT_DEG)
-    };
-    let dark_end =
-        dark_start.and_then(|start| search_sun_altitude(site, 1, start, 1, ASTRONOMICAL_TWILIGHT_DEG));
+    let dark = astronomical_dark(site, from);
+    let (dark_start, dark_end) = (dark.map(|d| d.0), dark.map(|d| d.1));
 
     let midpoint = match (dark_start, dark_end) {
         (Some(s), Some(e)) => Utc

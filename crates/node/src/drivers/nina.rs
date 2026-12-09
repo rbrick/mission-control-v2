@@ -13,13 +13,16 @@ use crate::drivers::{
     DriverCameraStatus, DriverError, DriverImageSummary, DriverMountStatus, DriverSequenceActivity,
     DriverStatus, MountAction, ObservatoryDriver, SequenceRunAction, SideOfPier,
 };
+use crate::planning::CameraSensor;
+use crate::session::{outline, resolve_session, Acquire, SessionEquipment, SessionOutline, SessionPlan};
 use crate::types::{
     AnnotatedRecentImage, CameraManualCommand, DeviceConnectionAction, DeviceKind, DeviceState,
     DomeManualAction, FilterWheelManualCommand, FlatCoverState, FlatPanelManualCommand,
     FlatPanelStatus, FocuserManualCommand, FocuserStatus, GuideRms, GuideStep,
     GuiderManualCommand, ImageQueueSnapshot, MountManualAction, ObservatoryCapabilities,
     ObservatoryEquipmentCommand, ObservatoryGuiding, ObservatoryImagePreviewState,
-    ObservatoryImageResult, ObservatorySequence, ObservatorySessionStep, Optics, SequenceExposure,
+    ObservatoryImageResult, ObservatorySequence, ObservatorySessionStep, Optics, RigSessionConfig,
+    SequenceExposure,
     Site,
 };
 
@@ -72,26 +75,57 @@ fn is_powerups_plugin(name: &str) -> bool {
     name.to_ascii_lowercase().contains("powerups")
 }
 
-/// What a roof closure does when the sequence doesn't say: stop guiding and send the mount home.
-const DEFAULT_ON_UNSAFE: [ObservatorySessionStep; 2] =
-    [ObservatorySessionStep::StopGuiding, ObservatorySessionStep::FindHome];
+/// Whether the active profile has a device chosen under `settings`; `None` when it doesn't say.
+fn profile_device(profile: Option<&Value>, settings: &str, kind: DeviceKind) -> Option<bool> {
+    let key = if kind == DeviceKind::Guider { "GuiderName" } else { "Id" };
+    profile
+        .and_then(|profile| profile.get(settings))
+        .and_then(|settings| settings.get(key))
+        .and_then(Value::as_str)
+        .map(|id| {
+            let id = id.trim();
+            !id.is_empty() && !id.eq_ignore_ascii_case("No_Device") && !id.eq_ignore_ascii_case("No_Guider")
+        })
+}
 
-/// The step that undoes `step` once it is safe again, if any.
-fn undo_step(step: ObservatorySessionStep) -> Option<ObservatorySessionStep> {
-    use ObservatorySessionStep::*;
-    match step {
-        Park => Some(Unpark),
-        CloseCover => Some(OpenCover),
-        DisconnectAll => Some(ConnectAll),
-        DisconnectFlatPanel => Some(ConnectFlatPanel),
-        Warm => Some(Cool),
+/// NINA's `SensorType`: `Monochrome` (0) or a Bayer/color pattern. Sent as a name or a number
+/// depending on the API version.
+fn camera_sensor(camera: &Value) -> Option<CameraSensor> {
+    match camera.get("SensorType")? {
+        Value::String(s) if s.eq_ignore_ascii_case("Monochrome") => Some(CameraSensor::Mono),
+        Value::String(s) if !s.trim().is_empty() => Some(CameraSensor::Color),
+        Value::Number(n) => Some(if n.as_u64() == Some(0) { CameraSensor::Mono } else { CameraSensor::Color }),
         _ => None,
+    }
+}
+
+/// Reads which devices the active NINA profile has from its settings. Optional devices count only
+/// when the profile names one; the mount counts unless the profile says there is none.
+pub fn session_equipment(profile: &Value, camera: &Value) -> SessionEquipment {
+    let has = |kind: DeviceKind| {
+        let settings = NINA_EQUIPMENT
+            .iter()
+            .find(|(k, _, _)| *k == kind)
+            .map(|(_, _, s)| *s)
+            .unwrap_or_default();
+        profile_device(Some(profile), settings, kind)
+    };
+    let camera_connected = camera.get("Connected").and_then(Value::as_bool) == Some(true);
+    SessionEquipment {
+        mount: has(DeviceKind::Mount) != Some(false),
+        camera_cooler: !(camera_connected
+            && camera.get("CanSetTemperature").and_then(Value::as_bool) == Some(false)),
+        flat_panel: has(DeviceKind::FlatPanel) == Some(true),
+        safety_monitor: has(DeviceKind::SafetyMonitor) == Some(true),
+        guider: has(DeviceKind::Guider) == Some(true),
+        focuser: has(DeviceKind::Focuser) == Some(true),
     }
 }
 
 struct NinaSeqBuilder<'a> {
     next_id: u64,
     sequence: &'a ObservatorySequence,
+    plan: &'a SessionPlan,
     filters: &'a [FilterSlot],
     /// Whether Sequencer Powerups is installed; `None` when NINA couldn't say.
     powerups: Option<bool>,
@@ -255,11 +289,11 @@ impl<'a> NinaSeqBuilder<'a> {
         Value::Object(map)
     }
 
-    fn wait_for_time(&mut self, provider: &str, parent: &str, offset_min: i32) -> Value {
+    fn wait_for_time(&mut self, provider: &str, parent: &str) -> Value {
         let mut fields = Map::new();
         fields.insert("Hours".into(), serde_json::json!(0));
         fields.insert("Minutes".into(), serde_json::json!(0));
-        fields.insert("MinutesOffset".into(), serde_json::json!(offset_min));
+        fields.insert("MinutesOffset".into(), serde_json::json!(0));
         fields.insert("Seconds".into(), serde_json::json!(0));
         fields.insert(
             "SelectedProvider".into(),
@@ -287,7 +321,7 @@ impl<'a> NinaSeqBuilder<'a> {
 
     fn window_conditions(&mut self, parent: &str) -> Vec<Value> {
         let mut conds = Vec::new();
-        if self.sequence.wait_for_dusk == Some(true) {
+        if self.plan.wait_for_dark {
             let mut fields = Map::new();
             fields.insert("Hours".into(), serde_json::json!(0));
             fields.insert("Minutes".into(), serde_json::json!(0));
@@ -302,7 +336,7 @@ impl<'a> NinaSeqBuilder<'a> {
             );
             conds.push(self.condition("TimeCondition", parent, fields));
         }
-        if let Some(min_alt) = self.sequence.min_altitude_deg {
+        if let Some(min_alt) = self.plan.min_altitude_deg {
             let mut fields = Map::new();
             fields.insert("HasDsoParent".into(), Value::Bool(true));
             fields.insert(
@@ -357,7 +391,7 @@ impl<'a> NinaSeqBuilder<'a> {
                 "Parent": Self::ref_obj(self_id),
             })];
 
-            let triggers = match b.sequence.dither_every {
+            let triggers = match b.plan.dither_every {
                 Some(dither) => {
                     let mut tf = Map::new();
                     tf.insert("AfterExposures".into(), serde_json::json!(dither));
@@ -369,97 +403,71 @@ impl<'a> NinaSeqBuilder<'a> {
         })
     }
 
-    fn step_items(&mut self, step: ObservatorySessionStep, parent: &str) -> Vec<Value> {
-        let selected_device = |name: &str| {
-            let mut f = Map::new();
-            f.insert("SelectedDevice".into(), Value::String(name.into()));
-            f
-        };
-        match step {
-            ObservatorySessionStep::ConnectSafetyMonitor => {
-                vec![self.item("Connect.ConnectEquipment", parent, selected_device("Safety Monitor"))]
+    fn step_item(&mut self, step: ObservatorySessionStep, parent: &str) -> Value {
+        use ObservatorySessionStep::*;
+        let (item_type, fields) = match step {
+            ConnectAll => ("Connect.ConnectAllEquipment", Map::new()),
+            WaitUntilSafe => ("SafetyMonitor.WaitUntilSafe", Map::new()),
+            FindHome => ("Telescope.FindHome", Map::new()),
+            Park => ("Telescope.ParkScope", Map::new()),
+            Unpark => ("Telescope.UnparkScope", Map::new()),
+            FlatLightOff => {
+                let mut f = Map::new();
+                f.insert("OnOff".into(), Value::Bool(false));
+                ("FlatDevice.ToggleLight", f)
             }
-            ObservatorySessionStep::StopGuiding => {
-                vec![self.item("Guider.StopGuiding", parent, Map::new())]
+            OpenCover => ("FlatDevice.OpenCover", Map::new()),
+            CloseCover => ("FlatDevice.CloseCover", Map::new()),
+            Cool => {
+                let mut f = Map::new();
+                f.insert("Temperature".into(), serde_json::json!(self.plan.cool_to_c.unwrap_or(0)));
+                f.insert("Duration".into(), serde_json::json!(COOLING_MINUTES));
+                ("Camera.CoolCamera", f)
             }
-            ObservatorySessionStep::StopTracking => {
+            Warm => {
+                let mut f = Map::new();
+                f.insert("Duration".into(), serde_json::json!(COOLING_MINUTES));
+                ("Camera.WarmCamera", f)
+            }
+            StopGuiding => ("Guider.StopGuiding", Map::new()),
+            StopTracking => {
                 let mut f = Map::new();
                 f.insert("TrackingMode".into(), serde_json::json!(5));
-                vec![self.item("Telescope.SetTracking", parent, f)]
+                ("Telescope.SetTracking", f)
             }
-            ObservatorySessionStep::WaitForDawn => vec![self.wait_for_time(
-                "NauticalDawnProvider",
-                parent,
-                self.sequence.dawn_offset_min.unwrap_or(0),
-            )],
-            ObservatorySessionStep::WaitUntilSafe => {
-                vec![self.item("SafetyMonitor.WaitUntilSafe", parent, Map::new())]
-            }
-            ObservatorySessionStep::ConnectAll => {
-                vec![self.item("Connect.ConnectAllEquipment", parent, Map::new())]
-            }
-            ObservatorySessionStep::DisconnectAll => {
-                vec![self.item("Connect.DisconnectAllEquipment", parent, Map::new())]
-            }
-            ObservatorySessionStep::ConnectFlatPanel => {
-                vec![self.item("Connect.ConnectEquipment", parent, selected_device("Flat Panel"))]
-            }
-            ObservatorySessionStep::DisconnectFlatPanel => {
-                vec![self.item("Connect.DisconnectEquipment", parent, selected_device("Flat Panel"))]
-            }
-            ObservatorySessionStep::OpenCover => {
-                vec![self.item("FlatDevice.OpenCover", parent, Map::new())]
-            }
-            ObservatorySessionStep::CloseCover => {
-                vec![self.item("FlatDevice.CloseCover", parent, Map::new())]
-            }
-            ObservatorySessionStep::FindHome => {
-                vec![self.item("Telescope.FindHome", parent, Map::new())]
-            }
-            ObservatorySessionStep::Unpark => {
-                vec![self.item("Telescope.UnparkScope", parent, Map::new())]
-            }
-            ObservatorySessionStep::Park => {
-                vec![self.item("Telescope.ParkScope", parent, Map::new())]
-            }
-            ObservatorySessionStep::Cool => match self.sequence.cool_to_c {
-                Some(temp) => {
-                    let mut f = Map::new();
-                    f.insert("Temperature".into(), serde_json::json!(temp));
-                    f.insert("Duration".into(), serde_json::json!(COOLING_MINUTES));
-                    vec![self.item("Camera.CoolCamera", parent, f)]
-                }
-                None => Vec::new(),
-            },
-            ObservatorySessionStep::Warm => match self.sequence.cool_to_c {
-                Some(_) => {
-                    let mut f = Map::new();
-                    f.insert("Duration".into(), serde_json::json!(COOLING_MINUTES));
-                    vec![self.item("Camera.WarmCamera", parent, f)]
-                }
-                None => Vec::new(),
-            },
-        }
+        };
+        self.item(item_type, parent, fields)
     }
 
-    /// Slew or center on the target, then focus and guide as the sequence asks.
+    fn step_container(&mut self, name: &str, parent: &str, steps: &[ObservatorySessionStep]) -> Value {
+        self.container("Container.SequentialContainer", Some(name), Some(parent), |b, steps_id| {
+            let items = steps.iter().map(|s| b.step_item(*s, steps_id)).collect();
+            (items, Vec::new(), Vec::new(), Map::new())
+        })
+    }
+
+    /// Unpark, slew or center on the target, then focus and guide as the plan says.
     fn acquire_target(&mut self, parent: &str) -> Vec<Value> {
         let mut items = Vec::new();
+        if self.plan.unpark {
+            items.push(self.step_item(ObservatorySessionStep::Unpark, parent));
+        }
         let mut slew_fields = Map::new();
         slew_fields.insert("Inherited".into(), Value::Bool(true));
         slew_fields.insert("Coordinates".into(), self.coordinates());
-        if !self.sequence.center {
-            items.push(self.item("Telescope.SlewScopeToRaDec", parent, slew_fields));
-        } else if let Some(pa) = self.sequence.target.position_angle_deg {
-            slew_fields.insert("PositionAngle".into(), serde_json::json!(pa));
-            items.push(self.item("Platesolving.CenterAndRotate", parent, slew_fields));
-        } else {
-            items.push(self.item("Platesolving.Center", parent, slew_fields));
+        let acquire = self.plan.acquire;
+        match acquire {
+            Acquire::Slew => items.push(self.item("Telescope.SlewScopeToRaDec", parent, slew_fields)),
+            Acquire::CenterAndRotate(pa) => {
+                slew_fields.insert("PositionAngle".into(), serde_json::json!(pa));
+                items.push(self.item("Platesolving.CenterAndRotate", parent, slew_fields));
+            }
+            Acquire::Center => items.push(self.item("Platesolving.Center", parent, slew_fields)),
         }
-        if self.sequence.autofocus {
+        if self.plan.autofocus {
             items.push(self.item("Autofocus.RunAutofocus", parent, Map::new()));
         }
-        if self.sequence.guide == Some(true) {
+        if self.plan.guide {
             let mut gf = Map::new();
             gf.insert("ForceCalibration".into(), Value::Bool(false));
             items.push(self.item("Guider.StartGuiding", parent, gf));
@@ -481,18 +489,12 @@ impl<'a> NinaSeqBuilder<'a> {
         container
     }
 
-    /// Powerups' "Once Safe": waits until safe, undoes the unsafe steps and reacquires the target.
+    /// Powerups' "Once Safe": waits until safe, then unparks and reacquires the target.
     /// Its LoopCondition + SafetyMonitorCondition pair is what the plugin itself saves.
-    fn once_safe(&mut self, parent: &str, unsafe_steps: &[ObservatorySessionStep]) -> Value {
+    fn once_safe(&mut self, parent: &str) -> Value {
         let item_id = self.id();
         let instructions = self.powerups_container("Once Safe", parent, |b, self_id| {
-            let mut items: Vec<Value> = unsafe_steps
-                .iter()
-                .rev()
-                .filter_map(|s| undo_step(*s))
-                .flat_map(|s| b.step_items(s, self_id))
-                .collect();
-            items.extend(b.acquire_target(self_id));
+            let items = b.acquire_target(self_id);
             let mut loop_fields = Map::new();
             loop_fields.insert("CompletedIterations".into(), serde_json::json!(0));
             loop_fields.insert("Iterations".into(), serde_json::json!(1));
@@ -514,24 +516,13 @@ impl<'a> NinaSeqBuilder<'a> {
     }
 
     /// With Powerups installed every sequence gets a When Becomes Unsafe trigger, so a roof
-    /// closure pauses imaging instead of ending it. Without it the trigger can't load in NINA.
-    fn on_unsafe_steps(&self) -> Option<Vec<ObservatorySessionStep>> {
-        let requested = self.sequence.on_unsafe.clone().filter(|s| !s.is_empty());
-        match self.powerups {
-            Some(true) => Some(requested.unwrap_or_else(|| DEFAULT_ON_UNSAFE.to_vec())),
-            Some(false) => None,
-            None => requested,
-        }
-    }
-
-    fn when_unsafe(&mut self, parent: &str, steps: &[ObservatorySessionStep]) -> Value {
+    /// closure pauses imaging instead of ending it. NINA can't load the trigger without it.
+    fn when_unsafe(&mut self, parent: &str) -> Value {
         let trigger_id = self.id();
+        let steps = self.plan.on_unsafe.clone();
         let instructions = self.powerups_container("When Becomes Unsafe", parent, |b, self_id| {
-            let mut items: Vec<Value> = steps
-                .iter()
-                .flat_map(|s| b.step_items(*s, self_id))
-                .collect();
-            items.push(b.once_safe(self_id, steps));
+            let mut items: Vec<Value> = steps.iter().map(|s| b.step_item(*s, self_id)).collect();
+            items.push(b.once_safe(self_id));
             (items, Vec::new(), Vec::new(), Map::new())
         });
         let instructions_id = instructions["$id"].as_str().unwrap_or("").to_string();
@@ -554,23 +545,8 @@ impl<'a> NinaSeqBuilder<'a> {
             |b, root_id| {
                 let start_container =
                     b.container("Container.StartAreaContainer", Some("Start"), Some(root_id), |b, start_id| {
-                        let steps = b
-                            .sequence
-                            .startup
-                            .clone()
-                            .unwrap_or_else(|| vec![ObservatorySessionStep::Unpark, ObservatorySessionStep::Cool]);
-                        let inner = b.container(
-                            "Container.SequentialContainer",
-                            Some("Beginning Sequence"),
-                            Some(start_id),
-                            |b, steps_id| {
-                                let items = steps
-                                    .iter()
-                                    .flat_map(|s| b.step_items(*s, steps_id))
-                                    .collect();
-                                (items, Vec::new(), Vec::new(), Map::new())
-                            },
-                        );
+                        let steps = b.plan.startup.clone();
+                        let inner = b.step_container("Beginning Sequence", start_id, &steps);
                         (vec![inner], Vec::new(), Vec::new(), Map::new())
                     });
 
@@ -580,7 +556,10 @@ impl<'a> NinaSeqBuilder<'a> {
                     Some(root_id),
                     |b, targets_id| {
                         let mut target_items = Vec::new();
-                        if let Some(min_alt) = b.sequence.min_altitude_deg {
+                        if b.plan.wait_for_dark {
+                            target_items.push(b.wait_for_time("DuskProvider", targets_id));
+                        }
+                        if let Some(min_alt) = b.plan.min_altitude_deg {
                             let mut f = Map::new();
                             f.insert("AboveOrBelow".into(), Value::String(">".into()));
                             f.insert("HasDsoParent".into(), Value::Bool(false));
@@ -595,9 +574,6 @@ impl<'a> NinaSeqBuilder<'a> {
                                 }),
                             );
                             target_items.push(b.item("Utility.WaitForAltitude", targets_id, f));
-                        }
-                        if b.sequence.wait_for_dusk == Some(true) {
-                            target_items.push(b.wait_for_time("DuskProvider", targets_id, 0));
                         }
                         let target_name = b.sequence.target.name.clone();
                         let dso = b.container(
@@ -636,16 +612,18 @@ impl<'a> NinaSeqBuilder<'a> {
                                     |b, imaging_id| {
                                         let conditions = b.window_conditions(imaging_id);
                                         let mut triggers = Vec::new();
-                                        if let Some(steps) = b.on_unsafe_steps() {
-                                            triggers.push(b.when_unsafe(imaging_id, &steps));
+                                        if b.powerups == Some(true) {
+                                            triggers.push(b.when_unsafe(imaging_id));
                                         }
-                                        triggers.push(b.trigger(
-                                            "MeridianFlip.MeridianFlipTrigger",
-                                            imaging_id,
-                                            None,
-                                            Map::new(),
-                                        ));
-                                        if b.sequence.autofocus {
+                                        if b.plan.meridian_flip {
+                                            triggers.push(b.trigger(
+                                                "MeridianFlip.MeridianFlipTrigger",
+                                                imaging_id,
+                                                None,
+                                                Map::new(),
+                                            ));
+                                        }
+                                        if b.plan.autofocus {
                                             let mut hfr = Map::new();
                                             hfr.insert("Amount".into(), serde_json::json!(5));
                                             hfr.insert("SampleSize".into(), serde_json::json!(10));
@@ -681,25 +659,8 @@ impl<'a> NinaSeqBuilder<'a> {
 
                 let end_container =
                     b.container("Container.EndAreaContainer", Some("End"), Some(root_id), |b, end_id| {
-                        let steps = b.sequence.teardown.clone().unwrap_or_else(|| {
-                            let mut s = vec![ObservatorySessionStep::Warm];
-                            if b.sequence.park {
-                                s.push(ObservatorySessionStep::FindHome);
-                            }
-                            s
-                        });
-                        let inner = b.container(
-                            "Container.SequentialContainer",
-                            Some("Ending Sequence"),
-                            Some(end_id),
-                            |b, steps_id| {
-                                let items = steps
-                                    .iter()
-                                    .flat_map(|s| b.step_items(*s, steps_id))
-                                    .collect();
-                                (items, Vec::new(), Vec::new(), Map::new())
-                            },
-                        );
+                        let steps = b.plan.teardown.clone();
+                        let inner = b.step_container("Ending Sequence", end_id, &steps);
                         (vec![inner], Vec::new(), Vec::new(), Map::new())
                     });
 
@@ -714,14 +675,18 @@ impl<'a> NinaSeqBuilder<'a> {
     }
 }
 
+/// `powerups` is whether Sequencer Powerups is installed; `None` (NINA couldn't say) leaves its
+/// unsafe trigger out, since NINA can't load a sequence that uses a missing plugin.
 pub fn to_nina_sequence_json(
     sequence: &ObservatorySequence,
+    plan: &SessionPlan,
     filters: &[FilterSlot],
     powerups: Option<bool>,
 ) -> String {
     let builder = NinaSeqBuilder {
         next_id: 0,
         sequence,
+        plan,
         filters,
         powerups,
     };
@@ -1528,13 +1493,7 @@ impl ObservatoryDriver for NinaDriver {
 
         let devices: Vec<_> = NINA_EQUIPMENT.iter().zip(&equipment).map(|(&(kind, _, settings), info)| {
             let (connected, name) = Self::connected_name(info);
-            let key = if kind == DeviceKind::Guider { "GuiderName" } else { "Id" };
-            let configured = profile
-                .as_ref()
-                .and_then(|profile| profile.get(settings))
-                .and_then(|settings| settings.get(key))
-                .and_then(Value::as_str)
-                .map(|id| !id.trim().is_empty() && !id.eq_ignore_ascii_case("No_Device"));
+            let configured = profile_device(profile.as_ref(), settings, kind);
             DeviceState { kind, connected, name, configured }
         }).collect();
         let mount_conn = devices[0].connected;
@@ -1659,6 +1618,7 @@ impl ObservatoryDriver for NinaDriver {
                 target_temperature_c: Self::optional_reading(camera.get("TargetTemp")),
                 cooler_on: camera.get("CoolerOn").and_then(|v| v.as_bool()),
                 can_set_temperature: camera.get("CanSetTemperature").and_then(|v| v.as_bool()),
+                sensor: cam_conn.then(|| camera_sensor(camera)).flatten(),
                 exposing: camera.get("IsExposing").and_then(|v| v.as_bool()).unwrap_or(false),
             },
             filters,
@@ -1887,7 +1847,17 @@ impl ObservatoryDriver for NinaDriver {
         self.call("read sequence", "/sequence/state").await
     }
 
-    async fn load_sequence(&self, sequence: &ObservatorySequence) -> Result<(), DriverError> {
+    async fn load_sequence(
+        &self,
+        sequence: &ObservatorySequence,
+        session: &RigSessionConfig,
+    ) -> Result<SessionOutline, DriverError> {
+        let profile_params = [("active", "true".to_string())];
+        let (profile, camera) = tokio::join!(
+            self.call_params("read profile", "/profile/show", &profile_params),
+            self.read_optional("/equipment/camera/info", Value::Null),
+        );
+        let equipment = session_equipment(&profile?, &camera.unwrap_or(Value::Null));
         let wheel = self.call("read filters", "/equipment/filterwheel/info").await?;
         let avail = wheel
             .get("AvailableFilters")
@@ -1937,9 +1907,14 @@ impl ObservatoryDriver for NinaDriver {
             v.as_array()
                 .map(|names| names.iter().filter_map(Value::as_str).any(is_powerups_plugin))
         });
-        let body = to_nina_sequence_json(sequence, &filters, powerups);
+        let plan = resolve_session(session, sequence, equipment);
+        let body = to_nina_sequence_json(sequence, &plan, &filters, powerups);
         let _ = self.post_json("load sequence", "/sequence/load", body).await?;
-        Ok(())
+        let mut summary = outline(&plan, sequence);
+        if powerups != Some(true) {
+            summary.on_unsafe.clear();
+        }
+        Ok(summary)
     }
 
     async fn run_sequence(&self, action: SequenceRunAction) -> Result<(), DriverError> {
@@ -2029,20 +2004,27 @@ mod tests {
                 gain: Some(100),
                 binning: Some(1),
             }],
-            cool_to_c: Some(-10.0),
-            autofocus: true,
-            center: true,
             dither_every: Some(2),
-            park: true,
-            guide: Some(true),
             min_altitude_deg: Some(25.0),
-            dawn_offset_min: None,
-            wait_for_dusk: Some(true),
-            startup: None,
-            on_unsafe: None,
-            teardown: None,
             rig_id: None,
         }
+    }
+
+    const FULL_RIG: SessionEquipment = SessionEquipment {
+        mount: true,
+        camera_cooler: true,
+        flat_panel: true,
+        safety_monitor: true,
+        guider: true,
+        focuser: true,
+    };
+
+    fn default_plan() -> SessionPlan {
+        resolve_session(&RigSessionConfig::default(), &m42_plan(), FULL_RIG)
+    }
+
+    fn build(plan: &SessionPlan, powerups: Option<bool>) -> Value {
+        serde_json::from_str(&to_nina_sequence_json(&m42_plan(), plan, &ha_filter(), powerups)).unwrap()
     }
 
     fn ha_filter() -> [FilterSlot; 1] {
@@ -2072,19 +2054,87 @@ mod tests {
     }
 
     #[test]
+    fn session_areas_follow_the_resolved_plan() {
+        let parsed = build(&default_plan(), Some(true));
+        let areas = &parsed["Items"]["$values"];
+        let start = &areas[0]["Items"]["$values"][0];
+        assert_eq!(
+            item_types(start),
+            [
+                "NINA.Sequencer.SequenceItem.Connect.ConnectAllEquipment",
+                "NINA.Sequencer.SequenceItem.SafetyMonitor.WaitUntilSafe",
+                "NINA.Sequencer.SequenceItem.Telescope.FindHome",
+                "NINA.Sequencer.SequenceItem.FlatDevice.ToggleLight",
+                "NINA.Sequencer.SequenceItem.FlatDevice.OpenCover",
+                "NINA.Sequencer.SequenceItem.Camera.CoolCamera",
+            ]
+        );
+        assert_eq!(start["Items"]["$values"][3]["OnOff"], false);
+        assert_eq!(start["Items"]["$values"][5]["Temperature"], -10);
+
+        let targets = &areas[1];
+        let target_items = item_types(targets);
+        assert_eq!(
+            &target_items[..2],
+            [
+                "NINA.Sequencer.SequenceItem.Utility.WaitForTime",
+                "NINA.Sequencer.SequenceItem.Utility.WaitForAltitude",
+            ],
+            "wait for darkness, then for the target to rise"
+        );
+        let dso = &targets["Items"]["$values"][2];
+        assert_eq!(
+            &item_types(dso)[..4],
+            [
+                "NINA.Sequencer.SequenceItem.Telescope.UnparkScope",
+                "NINA.Sequencer.SequenceItem.Platesolving.CenterAndRotate",
+                "NINA.Sequencer.SequenceItem.Autofocus.RunAutofocus",
+                "NINA.Sequencer.SequenceItem.Guider.StartGuiding",
+            ]
+        );
+
+        let end = &areas[2]["Items"]["$values"][0];
+        assert_eq!(
+            item_types(end),
+            [
+                "NINA.Sequencer.SequenceItem.Guider.StopGuiding",
+                "NINA.Sequencer.SequenceItem.FlatDevice.CloseCover",
+                "NINA.Sequencer.SequenceItem.Telescope.ParkScope",
+                "NINA.Sequencer.SequenceItem.Camera.WarmCamera",
+            ]
+        );
+
+        assert_eq!(
+            to_nina_sequence_json(&m42_plan(), &default_plan(), &ha_filter(), Some(true)),
+            to_nina_sequence_json(&m42_plan(), &default_plan(), &ha_filter(), Some(true)),
+            "the same inputs build byte-identical sequences"
+        );
+    }
+
+    #[test]
+    fn imaging_only_instance_has_no_guiding_or_dither() {
+        let config = RigSessionConfig {
+            guide: false,
+            ..RigSessionConfig::default()
+        };
+        let plan = resolve_session(&config, &m42_plan(), FULL_RIG);
+        let raw = to_nina_sequence_json(&m42_plan(), &plan, &ha_filter(), Some(false));
+        assert!(!raw.contains("Guider."), "no guider instructions at all");
+    }
+
+    #[test]
     fn powerups_sequences_always_resume_after_a_roof_closure() {
-        let raw = to_nina_sequence_json(&m42_plan(), &ha_filter(), Some(true));
-        let parsed: Value = serde_json::from_str(&raw).unwrap();
+        let parsed = build(&default_plan(), Some(true));
         let mut triggers = Vec::new();
         find_all(&parsed, "WhenPlugin.When.WhenUnsafe", &mut triggers);
-        assert_eq!(triggers.len(), 1, "one When Becomes Unsafe trigger without onUnsafe set");
+        assert_eq!(triggers.len(), 1, "one When Becomes Unsafe trigger");
         let wbu = &triggers[0]["Instructions"];
         assert_eq!(wbu["$type"], "WhenPlugin.When.IfContainer, WhenPlugin");
         assert_eq!(
             item_types(wbu),
             [
                 "NINA.Sequencer.SequenceItem.Guider.StopGuiding",
-                "NINA.Sequencer.SequenceItem.Telescope.FindHome",
+                "NINA.Sequencer.SequenceItem.Telescope.ParkScope",
                 "WhenPlugin.When.OnceSafe",
             ]
         );
@@ -2095,6 +2145,7 @@ mod tests {
         assert_eq!(
             item_types(resume),
             [
+                "NINA.Sequencer.SequenceItem.Telescope.UnparkScope",
                 "NINA.Sequencer.SequenceItem.Platesolving.CenterAndRotate",
                 "NINA.Sequencer.SequenceItem.Autofocus.RunAutofocus",
                 "NINA.Sequencer.SequenceItem.Guider.StartGuiding",
@@ -2114,36 +2165,16 @@ mod tests {
             ]
         );
 
-        let mut custom = m42_plan();
-        custom.on_unsafe = Some(vec![
-            ObservatorySessionStep::StopGuiding,
-            ObservatorySessionStep::Park,
-            ObservatorySessionStep::CloseCover,
-        ]);
-        let parsed: Value =
-            serde_json::from_str(&to_nina_sequence_json(&custom, &ha_filter(), Some(true))).unwrap();
-        let mut triggers = Vec::new();
-        find_all(&parsed, "WhenPlugin.When.WhenUnsafe", &mut triggers);
-        let resume = &triggers[0]["Instructions"]["Items"]["$values"][3]["Instructions"];
-        assert_eq!(
-            &item_types(resume)[..2],
-            [
-                "NINA.Sequencer.SequenceItem.FlatDevice.OpenCover",
-                "NINA.Sequencer.SequenceItem.Telescope.UnparkScope",
-            ],
-            "Once Safe undoes the unsafe steps in reverse"
-        );
-
-        let without = to_nina_sequence_json(&custom, &ha_filter(), Some(false));
+        let plan = default_plan();
+        let without = to_nina_sequence_json(&m42_plan(), &plan, &ha_filter(), Some(false));
         assert!(!without.contains("WhenPlugin"), "NINA can't load Powerups items without the plugin");
-        let unknown = to_nina_sequence_json(&custom, &ha_filter(), None);
-        assert!(unknown.contains("WhenPlugin.When.OnceSafe"));
-        assert!(!to_nina_sequence_json(&m42_plan(), &ha_filter(), None).contains("WhenPlugin"));
+        let unknown = to_nina_sequence_json(&m42_plan(), &plan, &ha_filter(), None);
+        assert!(!unknown.contains("WhenPlugin"), "left out when NINA can't say");
     }
 
     #[test]
     fn builds_nina_sequence_and_parses_activity_and_guiding() {
-        let raw = to_nina_sequence_json(&m42_plan(), &ha_filter(), None);
+        let raw = to_nina_sequence_json(&m42_plan(), &default_plan(), &ha_filter(), None);
         let parsed: Value = serde_json::from_str(&raw).expect("valid JSON");
         assert_eq!(parsed["Name"], "M42 Plan");
         assert!(raw.contains("Platesolving.CenterAndRotate"));
@@ -2247,7 +2278,7 @@ mod tests {
                 Json(serde_json::json!({"Success": true, "Response": {"Connected": true, "Name": "AM5", "RightAscension": 5.5, "Declination": -5.4, "Altitude": 50.0, "Azimuth": 180.0, "AtPark": false, "TrackingEnabled": true, "Slewing": false}}))
             }))
             .route("/v2/api/equipment/camera/info", get(|| async {
-                Json(serde_json::json!({"Success": true, "Response": {"Connected": true, "Name": "ASI2600", "XSize": 6248, "YSize": 4176, "PixelSize": 3.76, "Temperature": -10.0, "IsExposing": false}}))
+                Json(serde_json::json!({"Success": true, "Response": {"Connected": true, "Name": "ASI2600", "XSize": 6248, "YSize": 4176, "PixelSize": 3.76, "Temperature": -10.0, "IsExposing": false, "SensorType": "Monochrome"}}))
             }))
             .route("/v2/api/equipment/filterwheel/info", get(|| async {
                 Json(serde_json::json!({"Success": true, "Response": {"Connected": true, "Name": "EFW", "SelectedFilter": {"Name": "L", "Id": 0}, "AvailableFilters": [{"Name": "L", "Id": 0}, {"Name": "Ha", "Id": 1}]}}))
@@ -2284,6 +2315,7 @@ mod tests {
         assert_eq!(st.driver, "NINA");
         assert!((st.mount.ra_deg - 82.5).abs() < 1e-6);
         assert_eq!(st.filters, vec!["L", "Ha"]);
+        assert_eq!(st.camera.sensor, Some(CameraSensor::Mono));
         let focuser = st.devices.iter().find(|d| d.kind == DeviceKind::Focuser).unwrap();
         assert!(!focuser.connected && focuser.name.is_empty());
         assert_eq!(focuser.configured, Some(true));
@@ -2291,9 +2323,22 @@ mod tests {
         assert_eq!(flat_panel.configured, Some(false));
         assert_eq!(st.optics.unwrap().focal_length_mm, 400.0);
 
-        driver.load_sequence(&m42_plan()).await.expect("load sequence");
+        let outline = driver
+            .load_sequence(&m42_plan(), &RigSessionConfig::default())
+            .await
+            .expect("load sequence");
         let body = loaded.lock().unwrap().clone();
         assert!(body.contains("WhenPlugin.When.WhenUnsafe"), "Powerups reported, so the unsafe trigger is added");
         assert!(body.contains("WhenPlugin.When.OnceSafe"));
+        // The profile has a focuser but no flat panel, safety monitor or guider.
+        assert!(!body.contains("FlatDevice."), "no flat panel steps");
+        assert!(!body.contains("SafetyMonitor.WaitUntilSafe"));
+        assert!(!body.contains("Guider.StartGuiding"));
+        assert!(body.contains("Autofocus.RunAutofocus"));
+        assert_eq!(
+            outline.startup,
+            ["Connect all equipment", "Find home", "Cool the camera to -10 °C"]
+        );
+        assert_eq!(outline.teardown, ["Park the mount", "Warm the camera"]);
     }
 }
