@@ -24,7 +24,7 @@ function Brand() {
   return (
     <View className="flex-row items-center gap-2.5">
       <Image accessible={false} source={require("../assets/telescope.png")} style={{ width: 24, height: 24 }} />
-      <Text className="text-sm font-bold tracking-tight">Mission Control</Text>
+      <Text className="text-sm font-bold tracking-tight">Discovery</Text>
     </View>
   );
 }
@@ -126,7 +126,7 @@ function CommandBar({ placeholder, hint, onOpen }: { readonly placeholder: strin
   );
 }
 
-function MissionControlShell() {
+function DiscoveryShell() {
   const { theme } = useUniwind();
   const { hydrated, connection, nodes, activeRigKey, status, selectRig } = useNode();
   const { width, height } = useWindowDimensions();
@@ -293,7 +293,7 @@ export default function App() {
   return (
     <SafeAreaProvider>
       <NodeProvider>
-        <MissionControlShell />
+        <DiscoveryShell />
         <PortalHost />
       </NodeProvider>
     </SafeAreaProvider>

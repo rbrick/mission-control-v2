@@ -3,7 +3,7 @@ import {
   type AgentChatTurn,
   type AgentProviderKind,
   type AgentProviderStatus,
-} from "@mission-control/protocol/agents";
+} from "@discovery/protocol/agents";
 import { ArrowUp, Check, RotateCcw, Sparkles, Square, X } from "lucide-react-native";
 import * as React from "react";
 import { ActivityIndicator, Platform, Pressable, ScrollView, TextInput, View } from "react-native";
@@ -267,7 +267,7 @@ export function AssistantPanel({
             {providers !== null && !provider ? (
               <View className="gap-3 rounded-xl border border-border p-4">
                 <Text className="text-sm">
-                  Sign in to an assistant harness on your Mission Control server.
+                  Sign in to an assistant harness on your Discovery server.
                 </Text>
                 <Button size="sm" className="self-start" onPress={onOpenSettings}>
                   <Text>Open settings</Text>

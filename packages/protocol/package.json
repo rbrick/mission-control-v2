@@ -1,5 +1,5 @@
 {
-  "name": "@mission-control/protocol",
+  "name": "@discovery/protocol",
   "private": true,
   "type": "module",
   "exports": {

@@ -1,24 +1,24 @@
 {
   "expo": {
-    "name": "Mission Control",
-    "slug": "mission-control",
+    "name": "Discovery",
+    "slug": "discovery",
     "version": "0.1.0",
-    "scheme": "mission-control",
+    "scheme": "discovery",
     "platforms": ["ios", "android", "web"],
     "orientation": "default",
     "userInterfaceStyle": "dark",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "io.missioncontrol.app",
+      "bundleIdentifier": "io.discovery.app",
       "infoPlist": {
         "NSAppTransportSecurity": {
           "NSAllowsArbitraryLoads": true
         },
-        "NSLocalNetworkUsageDescription": "Allow Mission Control to connect to your observatory control node over LAN or Tailscale."
+        "NSLocalNetworkUsageDescription": "Allow Discovery to connect to your observatory control node over LAN or Tailscale."
       }
     },
     "android": {
-      "package": "io.missioncontrol.app"
+      "package": "io.discovery.app"
     },
     "web": {
       "favicon": "./assets/telescope.png",

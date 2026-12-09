@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The launcher page: choosing whether to host Mission Control here or connect to a server.",
+  "description": "The launcher page: choosing whether to host Discovery here or connect to a server.",
   "windows": ["main"],
   "permissions": ["core:default"]
 }

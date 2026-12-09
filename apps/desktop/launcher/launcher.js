@@ -13,7 +13,7 @@ async function render() {
   $("starting").hidden = !state.starting;
   $("hosting").hidden = !hosting;
   $("choose").hidden = state.starting;
-  $("title").textContent = hosting ? "Change where it runs" : "Where does Mission Control run?";
+  $("title").textContent = hosting ? "Change where it runs" : "Where does Discovery run?";
   $("links").replaceChildren(
     ...state.links.map((link) => {
       const row = document.createElement("div");

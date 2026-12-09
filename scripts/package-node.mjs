@@ -4,7 +4,7 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
 // Packages one of the two binaries: the thin rig node (`--package node`, default) or the
-// Mission Control server (`--package server`), which embeds the exported web UI.
+// Discovery server (`--package server`), which embeds the exported web UI.
 const here = NodePath.dirname(NodeURL.fileURLToPath(import.meta.url));
 const rootDir = NodePath.resolve(here, "..");
 const releaseDir = NodePath.join(rootDir, "dist-release");
@@ -46,7 +46,7 @@ if (pkg !== "node" && pkg !== "server") {
   throw new Error(`--package must be node or server, got: ${pkg}`);
 }
 const isServer = pkg === "server";
-const crate = `mission-control-${pkg}`;
+const crate = `discovery-${pkg}`;
 const bundleDir = NodePath.join(releaseDir, crate);
 
 function runStep(command, stepArgs, extraEnv = {}) {
@@ -76,7 +76,7 @@ function tryRun(command, cmdArgs, cwd = rootDir) {
 
 if (isServer) {
   if (!skipWeb) {
-    runStep("pnpm", ["--filter", "@mission-control/app", "build:web"], {
+    runStep("pnpm", ["--filter", "@discovery/app", "build:web"], {
       EXPO_NO_TYPESCRIPT_SETUP: "1",
     });
   }

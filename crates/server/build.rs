@@ -23,13 +23,13 @@ fn collect_files(root: &Path, current: &Path, out: &mut Vec<(String, PathBuf)>) 
 }
 
 fn main() {
-    println!("cargo:rerun-if-env-changed=MISSION_CONTROL_EMBED_WEB");
-    println!("cargo:rerun-if-env-changed=MISSION_CONTROL_WEB_DIST");
+    println!("cargo:rerun-if-env-changed=DISCOVERY_EMBED_WEB");
+    println!("cargo:rerun-if-env-changed=DISCOVERY_WEB_DIST");
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let out_file = out_dir.join("embedded_web.rs");
 
-    let embed = env::var("MISSION_CONTROL_EMBED_WEB").unwrap_or_default() == "1";
+    let embed = env::var("DISCOVERY_EMBED_WEB").unwrap_or_default() == "1";
     if !embed {
         fs::write(&out_file, "pub const EMBEDDED_WEB_ASSETS: &[(&str, &[u8])] = &[];\n")
             .expect("write embedded_web.rs");
@@ -37,14 +37,14 @@ fn main() {
     }
 
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-    let dist_dir = env::var("MISSION_CONTROL_WEB_DIST")
+    let dist_dir = env::var("DISCOVERY_WEB_DIST")
         .map(PathBuf::from)
         .unwrap_or_else(|_| manifest_dir.join("..").join("..").join("apps").join("app").join("dist"));
     let dist_dir = fs::canonicalize(&dist_dir).unwrap_or(dist_dir);
 
     assert!(
         dist_dir.join("index.html").is_file(),
-        "MISSION_CONTROL_EMBED_WEB=1 requires built web UI at {}",
+        "DISCOVERY_EMBED_WEB=1 requires built web UI at {}",
         dist_dir.display()
     );
     println!("cargo:rerun-if-changed={}", dist_dir.display());

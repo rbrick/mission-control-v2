@@ -1,8 +1,8 @@
-import { frameFit, targetPreviewUrl } from "@mission-control/protocol/framing";
+import { frameFit, targetPreviewUrl } from "@discovery/protocol/framing";
 import type {
   ObservatoryTargetCandidate,
   ObservatoryTargetKind,
-} from "@mission-control/protocol/targets";
+} from "@discovery/protocol/targets";
 import { Crosshair, MessageSquarePlus, Navigation } from "lucide-react-native";
 import * as React from "react";
 import { Image, Platform, View } from "react-native";

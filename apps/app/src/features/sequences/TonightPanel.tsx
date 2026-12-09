@@ -1,4 +1,4 @@
-import type { AllocationStrategy, NightPlan } from "@mission-control/protocol/targets";
+import type { AllocationStrategy, NightPlan } from "@discovery/protocol/targets";
 import * as React from "react";
 import { View } from "react-native";
 

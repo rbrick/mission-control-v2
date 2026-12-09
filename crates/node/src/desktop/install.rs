@@ -14,19 +14,19 @@ use winreg::RegKey;
 
 use super::win;
 
-pub const EXE_NAME: &str = "mission-control-node.exe";
-const APP_NAME: &str = "Mission Control Node";
-const LAUNCHER_NAME: &str = "mission-control-node.vbs";
+pub const EXE_NAME: &str = "discovery-node.exe";
+const APP_NAME: &str = "Discovery Node";
+const LAUNCHER_NAME: &str = "discovery-node.vbs";
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-const RUN_VALUE: &str = "MissionControlNode";
-const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\MissionControlNode";
+const RUN_VALUE: &str = "DiscoveryNode";
+const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\DiscoveryNode";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub const PID_FILE: &str = "node.pid";
 
 /// Starts the exe with a hidden console, so neither sign-in nor the Start shortcut flashes a window.
 const LAUNCHER_VBS: &str = "Set fso = CreateObject(\"Scripting.FileSystemObject\")\r\n\
 Set shell = CreateObject(\"WScript.Shell\")\r\n\
-exe = fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), \"mission-control-node.exe\")\r\n\
+exe = fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), \"discovery-node.exe\")\r\n\
 args = \"\"\r\n\
 For Each arg In WScript.Arguments\r\n\
   args = args & \" \" & arg\r\n\
@@ -97,7 +97,7 @@ fn register_uninstall(exe: &Path) -> std::io::Result<()> {
     let size_kb = std::fs::metadata(exe).map(|m| (m.len() / 1024) as u32).unwrap_or(0);
     key.set_value("DisplayName", &APP_NAME)?;
     key.set_value("DisplayVersion", &env!("CARGO_PKG_VERSION"))?;
-    key.set_value("Publisher", &"Mission Control")?;
+    key.set_value("Publisher", &"Discovery")?;
     key.set_value("DisplayIcon", &exe.display().to_string())?;
     key.set_value("InstallLocation", &install_dir().display().to_string())?;
     key.set_value("UninstallString", &format!("\"{}\" uninstall", exe.display()))?;
@@ -112,7 +112,7 @@ fn create_shortcut() {
     let script = "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:MC_LINK); \
         $s.TargetPath = $env:MC_TARGET; $s.Arguments = $env:MC_ARGS; \
         $s.IconLocation = $env:MC_ICON; $s.WorkingDirectory = $env:MC_DIR; \
-        $s.Description = 'Pair this rig PC with Mission Control'; $s.Save()";
+        $s.Description = 'Pair this rig PC with Discovery'; $s.Save()";
     let _ = Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .env("MC_LINK", &link)
@@ -227,7 +227,7 @@ pub fn uninstall(base_dir: &Path, quiet: bool) -> Result<(), String> {
     if !quiet {
         win::message_box(
             &format!(
-                "Mission Control Node was removed.\n\nIts settings are still in {} in case you install it again.",
+                "Discovery Node was removed.\n\nIts settings are still in {} in case you install it again.",
                 base_dir.display()
             ),
             false,

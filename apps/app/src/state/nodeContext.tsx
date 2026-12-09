@@ -1,11 +1,11 @@
 import {
   createServerClient,
-  type MissionControlClient,
+  type DiscoveryClient,
   type PairedNode,
   type ServerClient,
-} from "@mission-control/protocol/client";
-import type { ObservatoryStatus } from "@mission-control/protocol/observatory";
-import type { ObservatorySettings } from "@mission-control/protocol/settings";
+} from "@discovery/protocol/client";
+import type { ObservatoryStatus } from "@discovery/protocol/observatory";
+import type { ObservatorySettings } from "@discovery/protocol/settings";
 import { fetch as expoFetch } from "expo/fetch";
 import * as React from "react";
 import { Platform } from "react-native";
@@ -21,7 +21,7 @@ import {
 
 export interface NodeContextValue {
   readonly hydrated: boolean;
-  /** The Mission Control server this app is paired with. */
+  /** The Discovery server this app is paired with. */
   readonly connection: SavedServerConnection | null;
   readonly server: ServerClient | null;
   /** Every rig PC the server has paired, or null until the server has answered. */
@@ -30,7 +30,7 @@ export interface NodeContextValue {
   /** The rig PC running the rig being driven. */
   readonly activeNodeId: string | undefined;
   /** The active rig PC's API, relayed through the server. */
-  readonly client: MissionControlClient | null;
+  readonly client: DiscoveryClient | null;
   readonly activeRigId: string | undefined;
   /** The active rig as agents name it: `nodeId/rigId`. */
   readonly activeRigKey: string | undefined;
@@ -41,7 +41,7 @@ export interface NodeContextValue {
   readonly statusLoading: boolean;
   readonly statusError: string | null;
   readonly autoConnectError: string | null;
-  /** Pairs this app with a Mission Control server. */
+  /** Pairs this app with a Discovery server. */
   readonly connect: (connection: SavedServerConnection) => Promise<void>;
   readonly disconnect: () => void;
   /** Switches to a rig, on whichever rig PC runs it. */
@@ -71,13 +71,13 @@ function serverClientFor(connection: SavedServerConnection): ServerClient {
   return createServerClient({ ...connection, fetch: streamingFetch });
 }
 
-/** Checks a link points at a Mission Control server that accepts this token. */
+/** Checks a link points at a Discovery server that accepts this token. */
 async function verifyServer(connection: SavedServerConnection) {
   const server = serverClientFor(connection);
   const health = await server.health();
   if (health.role !== "server") {
     throw new Error(
-      "That is a telescope pairing link. Open your Mission Control server’s link here, then choose Pair a Telescope in the fleet.",
+      "That is a telescope pairing link. Open your Discovery server’s link here, then choose Pair a Telescope in the fleet.",
     );
   }
   return (await server.listNodes()).nodes;

@@ -2,7 +2,7 @@ import type {
   AgentLoginSession,
   AgentProviderKind,
   AgentProviderStatus,
-} from "@mission-control/protocol/agents";
+} from "@discovery/protocol/agents";
 import { Bot, ExternalLink, RefreshCw } from "lucide-react-native";
 import * as React from "react";
 import { Linking, View } from "react-native";
@@ -14,7 +14,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../..
 import { Text } from "../../components/ui/text";
 import { useNode } from "../../state/nodeContext";
 
-/** The agent CLIs on the Mission Control server, and signing in to them. */
+/** The agent CLIs on the Discovery server, and signing in to them. */
 export function AgentProvidersCard() {
   const { server: client } = useNode();
   const [providers, setProviders] = React.useState<ReadonlyArray<AgentProviderStatus>>([]);
@@ -94,7 +94,7 @@ export function AgentProvidersCard() {
               <CardTitle>Assistant</CardTitle>
             </View>
             <CardDescription>
-              The assistant uses the harness accounts you sign into on your Mission Control server.
+              The assistant uses the harness accounts you sign into on your Discovery server.
             </CardDescription>
           </View>
           <Button variant="outline" size="sm" disabled={loading} onPress={() => void loadProviders()}>

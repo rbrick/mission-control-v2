@@ -165,7 +165,7 @@ pub fn encode_request(method: &str, url: &str, cseq: u32, headers: &[(&str, &str
     let mut lines = vec![
         format!("{method} {url} RTSP/1.0"),
         format!("CSeq: {cseq}"),
-        "User-Agent: MissionControl".to_string(),
+        "User-Agent: Discovery".to_string(),
     ];
     for (k, v) in headers {
         lines.push(format!("{k}: {v}"));
@@ -370,7 +370,7 @@ impl RtspConn {
         if response.status == 401 {
             return Err(PierCameraError::new(
                 PierCameraErrorReason::AuthRequired,
-                "Pier camera requires a login, which Mission Control does not support yet.",
+                "Pier camera requires a login, which Discovery does not support yet.",
             ));
         }
         if !(200..=299).contains(&response.status) {
@@ -408,7 +408,7 @@ impl RtspConn {
             };
             return Err(PierCameraError::new(
                 PierCameraErrorReason::Unsupported,
-                format!("Pier camera streams {enc}; Mission Control plays H.264 only."),
+                format!("Pier camera streams {enc}; Discovery plays H.264 only."),
             ));
         }
         Ok(track)

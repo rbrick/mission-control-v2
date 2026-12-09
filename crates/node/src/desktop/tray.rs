@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use mission_control_node::pairing::PairingSnapshot;
+use discovery_node::pairing::PairingSnapshot;
 use tokio::sync::mpsc::UnboundedSender;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -39,7 +39,7 @@ impl Health {
     }
 }
 
-/// A lens: a coloured ring (green when Mission Control is in touch, amber otherwise) around a dark aperture.
+/// A lens: a coloured ring (green when Discovery is in touch, amber otherwise) around a dark aperture.
 fn icon(health: Health) -> Icon {
     const SIZE: u32 = 32;
     let ring = match health {
@@ -85,7 +85,7 @@ pub fn spawn_tray(
 fn run(snapshot: SharedSnapshot, port: u16, log_dir: PathBuf, commands: UnboundedSender<TrayCommand>) {
     let status = MenuItem::new("Starting…", false, None);
     let server = MenuItem::new("Not paired yet", false, None);
-    let open_pairing = MenuItem::new("Pair with Mission Control…", true, None);
+    let open_pairing = MenuItem::new("Pair with Discovery…", true, None);
     let copy_link = MenuItem::new("Copy pairing link", true, None);
     let rescan = MenuItem::new("Rescan for rigs", true, None);
     let autostart = CheckMenuItem::new(
@@ -117,7 +117,7 @@ fn run(snapshot: SharedSnapshot, port: u16, log_dir: PathBuf, commands: Unbounde
     let tray = match TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
-        .with_tooltip("Mission Control Node")
+        .with_tooltip("Discovery Node")
         .with_icon(icon(health))
         .build()
     {
@@ -134,7 +134,7 @@ fn run(snapshot: SharedSnapshot, port: u16, log_dir: PathBuf, commands: Unbounde
         if let Some(s) = &current {
             status.set_text(s.summary());
             server.set_text(s.server_summary());
-            let _ = tray.set_tooltip(Some(format!("Mission Control Node\n{}\n{}", s.summary(), s.server_summary())));
+            let _ = tray.set_tooltip(Some(format!("Discovery Node\n{}\n{}", s.summary(), s.server_summary())));
         }
         let next = Health::of(current.as_ref());
         if next != *health {

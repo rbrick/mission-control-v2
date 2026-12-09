@@ -7,7 +7,7 @@ import {
   type Framing,
   type PlaneOffset,
   type SkyPoint,
-} from "@mission-control/protocol/framing";
+} from "@discovery/protocol/framing";
 import { RotateCcw, RotateCw, Search } from "lucide-react-native";
 import * as React from "react";
 import { Image, PanResponder, View } from "react-native";

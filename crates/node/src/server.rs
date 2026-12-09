@@ -164,11 +164,11 @@ async fn health_handler(State(state): State<AppState>, req: Request<Body>) -> Re
 /// A rig node has no app of its own: browsing to it explains where it fits.
 const NODE_LANDING_HTML: &str = concat!(
     "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width\">",
-    "<title>Mission Control rig node</title>",
+    "<title>Discovery rig node</title>",
     "<body style=\"font:16px system-ui;max-width:36rem;margin:3rem auto;padding:0 1rem;background:#09090b;color:#fafafa\">",
-    "<h1>Mission Control rig node</h1>",
-    "<p>This PC runs a rig node: the bridge between its observatory software and your Mission Control server.</p>",
-    "<p>To pair it, open <b>http://127.0.0.1:3790/pair</b> on this PC (or use the tray icon), then paste the link in Mission Control under <b>Rigs &rarr; Pair rig PC</b>.</p>",
+    "<h1>Discovery rig node</h1>",
+    "<p>This PC runs a rig node: the bridge between its observatory software and your Discovery server.</p>",
+    "<p>To pair it, open <b>http://127.0.0.1:3790/pair</b> on this PC (or use the tray icon), then paste the link in Discovery under <b>Rigs &rarr; Pair rig PC</b>.</p>",
     "</body>"
 );
 

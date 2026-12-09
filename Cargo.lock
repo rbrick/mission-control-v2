@@ -1463,7 +1463,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "mission-control-node"
+name = "discovery-node"
 version = "0.1.0"
 dependencies = [
  "async-trait",
@@ -1493,7 +1493,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "mission-control-server"
+name = "discovery-server"
 version = "0.1.0"
 dependencies = [
  "async-trait",
@@ -1502,7 +1502,7 @@ dependencies = [
  "clap",
  "dirs 6.0.0",
  "futures-util",
- "mission-control-node",
+ "discovery-node",
  "regex",
  "reqwest",
  "serde",

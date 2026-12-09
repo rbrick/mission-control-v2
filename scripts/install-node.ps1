@@ -1,20 +1,20 @@
-# Installs, updates, or uninstalls the standalone Mission Control Node binary on a Windows telescope PC.
+# Installs, updates, or uninstalls the standalone Discovery Node binary on a Windows telescope PC.
 #
 # In PowerShell:
 #   powershell -ExecutionPolicy Bypass -File .\install-node.ps1
 #
-# Re-run to update. Data lives in %USERPROFILE%\.mission-control and the service runs hidden on
+# Re-run to update. Data lives in %USERPROFILE%\.discovery and the service runs hidden on
 # port 3790. Pass -Uninstall to remove.
 
 param(
   [int]$Port = 3790,
-  [string]$BaseDir = (Join-Path $HOME ".mission-control"),
-  [string]$InstallDir = (Join-Path $env:LOCALAPPDATA "mission-control-node"),
+  [string]$BaseDir = (Join-Path $HOME ".discovery"),
+  [string]$InstallDir = (Join-Path $env:LOCALAPPDATA "discovery-node"),
   [string]$ReleaseUrl = "",
   [string]$ExpectedSha256 = "",
-  [string]$RepoUrl = "https://github.com/rcw-io/mission-control.git",
+  [string]$RepoUrl = "https://github.com/rcw-io/discovery.git",
   [string]$Branch = "main",
-  [string]$TaskName = "Mission Control Node",
+  [string]$TaskName = "Discovery Node",
   [string]$AstrocamRepository = "rcw-io/astrocam-rtsp",
   [switch]$FromSource,
   [switch]$SkipCameraInstall,
@@ -27,7 +27,7 @@ $ErrorActionPreference = "Stop"
 $SourceDir = Join-Path $InstallDir "src"
 $BinDir = Join-Path $InstallDir "bin"
 $CameraDir = Join-Path $InstallDir "tools\astrocam-rtsp"
-$ServerExe = Join-Path $BinDir "mission-control-node.exe"
+$ServerExe = Join-Path $BinDir "discovery-node.exe"
 $LegacyEntry = Join-Path $InstallDir "dist\bin.mjs"
 $CameraExe = Join-Path $CameraDir "astrocam-rtsp.exe"
 $AstrocamVersion = "0.2.5"
@@ -48,7 +48,7 @@ function Invoke-Checked([string]$File, [string[]]$Arguments) {
 
 function Stop-RunningProcesses {
   Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-  Get-Process -Name "mission-control-node" -ErrorAction SilentlyContinue |
+  Get-Process -Name "discovery-node" -ErrorAction SilentlyContinue |
     Where-Object { $_.Path -eq $ServerExe } | Stop-Process -Force -ErrorAction SilentlyContinue
   Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" -ErrorAction SilentlyContinue |
     Where-Object { $_.CommandLine -and $_.CommandLine.Contains($LegacyEntry) } |
@@ -77,7 +77,7 @@ function Add-ToUserPath([string]$Entry) {
 }
 
 function Copy-StageBinary([string]$StageDir) {
-  $foundExe = Get-ChildItem -Path $StageDir -Filter "mission-control-node*.exe" -Recurse | Select-Object -First 1
+  $foundExe = Get-ChildItem -Path $StageDir -Filter "discovery-node*.exe" -Recurse | Select-Object -First 1
   if ($null -eq $foundExe) { return $false }
   Copy-Item -Force $foundExe.FullName $ServerExe
   return $true
@@ -111,7 +111,7 @@ function Get-ExpectedSha256([string]$SumsFile, [string]$AssetName) {
 Update-SessionPath
 
 if ($Uninstall) {
-  Write-Step "Stopping scheduled task and Mission Control Node processes"
+  Write-Step "Stopping scheduled task and Discovery Node processes"
   Stop-RunningProcesses
   Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
   Remove-FromUserPath $BinDir
@@ -121,7 +121,7 @@ if ($Uninstall) {
   if ($PurgeData -and (Test-Path $BaseDir)) {
     Remove-Item -Recurse -Force $BaseDir
   }
-  Write-Host "Mission Control Node uninstalled." -ForegroundColor Green
+  Write-Host "Discovery Node uninstalled." -ForegroundColor Green
   exit 0
 }
 
@@ -137,10 +137,10 @@ if (-not $FromSource -and $ReleaseUrl -eq "") {
   $ScriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
   $RepoRoot = Split-Path $ScriptDir -Parent
   $LocalCandidates = @(
-    (Join-Path $ScriptDir "mission-control-node.exe"),
-    (Join-Path $ScriptDir "dist-release\mission-control-node\mission-control-node.exe"),
-    (Join-Path $RepoRoot "dist-release\mission-control-node\mission-control-node.exe"),
-    (Join-Path $RepoRoot "target\release\mission-control-node.exe")
+    (Join-Path $ScriptDir "discovery-node.exe"),
+    (Join-Path $ScriptDir "dist-release\discovery-node\discovery-node.exe"),
+    (Join-Path $RepoRoot "dist-release\discovery-node\discovery-node.exe"),
+    (Join-Path $RepoRoot "target\release\discovery-node.exe")
   )
   foreach ($Candidate in $LocalCandidates) {
     if (Test-Path $Candidate) {
@@ -163,7 +163,7 @@ if (-not $InstalledPayload -and -not $FromSource) {
 
     if ($ReleaseUrl -ne "") {
       Write-Step "Downloading prebuilt node from $ReleaseUrl"
-      $FileName = if ($ReleaseUrl -match "\.zip(\?.*)?$") { "release.zip" } else { "mission-control-node.exe" }
+      $FileName = if ($ReleaseUrl -match "\.zip(\?.*)?$") { "release.zip" } else { "discovery-node.exe" }
       $DownloadedFile = Join-Path $StageDir $FileName
       Invoke-WebRequest $ReleaseUrl -OutFile $DownloadedFile
       if ($ExpectedSha256 -ne "") {
@@ -176,7 +176,7 @@ if (-not $InstalledPayload -and -not $FromSource) {
       if ($RepoUrl -match "github\.com[:/]([^/]+/[^/.]+?)(\.git)?$") {
         $RepoSlug = $Matches[1]
       }
-      $AssetNames = @("mission-control-node-windows-x64.exe", "mission-control-node-windows-x64.zip", "mission-control-node.zip")
+      $AssetNames = @("discovery-node-windows-x64.exe", "discovery-node-windows-x64.zip", "discovery-node.zip")
       if ($RepoSlug -and (Get-Command gh -ErrorAction SilentlyContinue)) {
         Write-Step "Checking latest GitHub release via gh CLI ($RepoSlug)"
         foreach ($AssetName in $AssetNames) {
@@ -193,7 +193,7 @@ if (-not $InstalledPayload -and -not $FromSource) {
       }
       if (-not $DownloadedFile -and $RepoSlug) {
         try {
-          $rel = Invoke-RestMethod "https://api.github.com/repos/$RepoSlug/releases/latest" -Headers @{ "User-Agent" = "mission-control-installer" }
+          $rel = Invoke-RestMethod "https://api.github.com/repos/$RepoSlug/releases/latest" -Headers @{ "User-Agent" = "discovery-installer" }
           foreach ($AssetName in $AssetNames) {
             $asset = $rel.assets | Where-Object { $_.name -eq $AssetName } | Select-Object -First 1
             if ($null -ne $asset) {
@@ -259,13 +259,13 @@ if (-not $InstalledPayload) {
 
   Push-Location $SourceDir
   try {
-    Write-Step "Building Mission Control Node from source"
-    Invoke-Checked cargo @("build", "--release", "-p", "mission-control-node")
+    Write-Step "Building Discovery Node from source"
+    Invoke-Checked cargo @("build", "--release", "-p", "discovery-node")
   } finally {
     Pop-Location
   }
 
-  Copy-Item -Force (Join-Path $SourceDir "target\release\mission-control-node.exe") $ServerExe
+  Copy-Item -Force (Join-Path $SourceDir "target\release\discovery-node.exe") $ServerExe
 }
 
 if (-not $SkipCameraInstall) {
@@ -297,8 +297,8 @@ Write-Step "Adding $BinDir to User PATH"
 Add-ToUserPath $BinDir
 Update-SessionPath
 
-$CmdLauncher = Join-Path $InstallDir "start-mission-control-node.cmd"
-$VbsLauncher = Join-Path $InstallDir "start-mission-control-node.vbs"
+$CmdLauncher = Join-Path $InstallDir "start-discovery-node.cmd"
+$VbsLauncher = Join-Path $InstallDir "start-discovery-node.vbs"
 $LogFile = Join-Path $BaseDir "node.log"
 
 Write-Step "Writing hidden service launchers ($VbsLauncher)"
@@ -345,14 +345,14 @@ if ($NoAutoStart) {
     }
   }
   if (-not $healthy) {
-    throw "Mission Control Node did not become healthy on port $Port. Check $LogFile"
+    throw "Discovery Node did not become healthy on port $Port. Check $LogFile"
   }
 }
 
 Write-Host @"
 
-Done. Pair this rig PC with your Mission Control server: paste one of the links below
-under Rigs -> Pair rig PC in the app, or run mission-control-server add-node <link>.
+Done. Pair this rig PC with your Discovery server: paste one of the links below
+under Rigs -> Pair rig PC in the app, or run discovery-server add-node <link>.
 "@ -ForegroundColor Green
 & $ServerExe pair --port $Port --base-dir $BaseDir
 Write-Host @"

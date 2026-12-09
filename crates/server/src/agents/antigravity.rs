@@ -8,7 +8,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::mpsc;
 
-use mission_control_node::types::AgentStreamEvent;
+use discovery_node::types::AgentStreamEvent;
 
 pub(super) struct Session {
     _child: Child,
@@ -54,7 +54,7 @@ impl Session {
         self.call("initialize", json!({
             "protocolVersion": 1,
             "clientCapabilities": {},
-            "clientInfo": { "name": "mission-control", "version": env!("CARGO_PKG_VERSION") },
+            "clientInfo": { "name": "discovery", "version": env!("CARGO_PKG_VERSION") },
         }), None).await?;
         Ok(())
     }
@@ -197,7 +197,7 @@ impl Session {
             if message["id"] == id {
                 if let Some(error) = message.get("error") {
                     if error["code"] == -32000 {
-                        return Err("Sign in to Antigravity on the Mission Control server.".into());
+                        return Err("Sign in to Antigravity on the Discovery server.".into());
                     }
                     return Err(format!("Antigravity {method}: {}", error["message"].as_str().unwrap_or("request failed")));
                 }
@@ -210,7 +210,7 @@ impl Session {
 
 fn permission_outcome(params: &Value) -> Value {
     let tool = params.pointer("/toolCall/name").and_then(Value::as_str)
-        .and_then(|name| name.strip_prefix("mcp_mission-control_"));
+        .and_then(|name| name.strip_prefix("mcp_discovery_"));
     // Match the same registered MCP tools the Claude harness can call.
     let registered = crate::mcp::fleet_mcp_tools();
     let allowed = tool.is_some_and(|name| {
@@ -229,7 +229,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn approves_only_registered_mission_control_tools() {
+    fn approves_only_registered_discovery_tools() {
         let request = |name| json!({
             "toolCall": { "name": name },
             "options": [
@@ -237,8 +237,8 @@ mod tests {
                 { "kind": "reject_once", "optionId": "deny" }
             ],
         });
-        assert_eq!(permission_outcome(&request("mcp_mission-control_mc_observatory_status"))["optionId"], "allow");
-        assert_eq!(permission_outcome(&request("mcp_mission-control_other"))["optionId"], "deny");
+        assert_eq!(permission_outcome(&request("mcp_discovery_mc_observatory_status"))["optionId"], "allow");
+        assert_eq!(permission_outcome(&request("mcp_discovery_other"))["optionId"], "deny");
         assert_eq!(permission_outcome(&request("run_command"))["optionId"], "deny");
     }
 }

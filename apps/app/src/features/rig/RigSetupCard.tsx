@@ -1,4 +1,4 @@
-import type { ObservatoryStatus } from "@mission-control/protocol/observatory";
+import type { ObservatoryStatus } from "@discovery/protocol/observatory";
 import { Play, Sparkles } from "lucide-react-native";
 import * as React from "react";
 import { View } from "react-native";
@@ -68,7 +68,7 @@ export function RigSetupCard({
         </Text>
         <Text className="text-sm text-muted-foreground">
           {notConfigured
-            ? "Mission Control looks for NINA, ASCOM Alpaca and INDI on the connected computer."
+            ? "Discovery looks for NINA, ASCOM Alpaca and INDI on the connected computer."
             : status.control.state === "offline"
               ? status.control.detail
               : ""}

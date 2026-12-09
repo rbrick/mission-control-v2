@@ -17,7 +17,7 @@ import { Text } from "../../components/ui/text";
 import { parsePastedConnectString } from "../../lib/connectLink";
 import { useNode } from "../../state/nodeContext";
 
-/** Pairs this app with a Mission Control server. */
+/** Pairs this app with a Discovery server. */
 export function ConnectCard() {
   const { suggestedOriginUrl, autoConnectError, connect } = useNode();
   const [baseUrl, setBaseUrl] = React.useState(() => suggestedOriginUrl ?? "http://127.0.0.1:3780");
@@ -77,10 +77,10 @@ export function ConnectCard() {
         <CardHeader>
           <View className="flex-row items-center gap-2">
             <Server size={18} color="#fafafa" />
-            <CardTitle>Connect to Mission Control</CardTitle>
+            <CardTitle>Connect to Discovery</CardTitle>
           </View>
           <CardDescription>
-            Connect to your Mission Control server, on this computer, your desktop or your homelab. It runs
+            Connect to your Discovery server, on this computer, your desktop or your homelab. It runs
             the agents and connects to your telescopes.
           </CardDescription>
         </CardHeader>
@@ -108,7 +108,7 @@ export function ConnectCard() {
                 secureTextEntry
                 autoCapitalize="none"
                 autoCorrect={false}
-                placeholder="Paste the token from mission-control-server pair"
+                placeholder="Paste the token from discovery-server pair"
               />
             </View>
           </View>
@@ -129,8 +129,8 @@ export function ConnectCard() {
             <Text className="text-xs font-medium text-foreground">Quick start</Text>
             <Text className="mt-1 text-xs text-muted-foreground">
               Open the one-click <Text className="font-mono text-xs">#token=</Text> URL printed by{" "}
-              <Text className="font-mono text-xs">mission-control-server serve</Text> or{" "}
-              <Text className="font-mono text-xs">mission-control-server pair</Text> (or paste the
+              <Text className="font-mono text-xs">discovery-server serve</Text> or{" "}
+              <Text className="font-mono text-xs">discovery-server pair</Text> (or paste the
               full connect link into either box above).
             </Text>
           </View>

@@ -12,7 +12,7 @@ describe("agent stream parsing", () => {
   });
 
   it("labels MCP tool names readably", () => {
-    expect(agentToolLabel("mcp__mission-control__mc_observatory_status")).toBe("observatory status");
+    expect(agentToolLabel("mcp__discovery__mc_observatory_status")).toBe("observatory status");
     expect(agentToolLabel("WebSearch")).toBe("WebSearch");
   });
 });

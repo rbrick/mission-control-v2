@@ -53,25 +53,25 @@ export type MountCommandPayload =
       readonly center?: boolean | undefined;
     };
 
-export class MissionControlClientError extends Error {
+export class DiscoveryClientError extends Error {
   readonly status: number;
   readonly code: string;
 
   constructor(status: number, code: string, message: string) {
     super(message);
-    this.name = "MissionControlClientError";
+    this.name = "DiscoveryClientError";
     this.status = status;
     this.code = code;
   }
 }
 
-export interface MissionControlClientOptions {
+export interface DiscoveryClientOptions {
   readonly baseUrl: string;
   readonly token: string;
   readonly fetch?: typeof globalThis.fetch | undefined;
 }
 
-export interface MissionControlClient {
+export interface DiscoveryClient {
   readonly baseUrl: string;
   readonly health: (signal?: AbortSignal) => Promise<NodeHealthResponse>;
   readonly status: (rigId?: string, signal?: AbortSignal) => Promise<ObservatoryStatus>;
@@ -134,7 +134,7 @@ export interface MissionControlClient {
   readonly createCameraStreamUrl: (rigId?: string, signal?: AbortSignal) => Promise<string>;
 }
 
-function createRequester(options: MissionControlClientOptions) {
+function createRequester(options: DiscoveryClientOptions) {
   const baseUrl = options.baseUrl.replace(/\/+$/, "");
   const fetchImpl = options.fetch ?? globalThis.fetch;
 
@@ -191,7 +191,7 @@ function createRequester(options: MissionControlClientOptions) {
         typeof parsed?.["detail"] === "string"
           ? parsed["detail"]
           : text || `Request failed with HTTP ${response.status}`;
-      throw new MissionControlClientError(response.status, code, detail);
+      throw new DiscoveryClientError(response.status, code, detail);
     }
     return (parsed ?? {}) as T;
   };
@@ -200,12 +200,12 @@ function createRequester(options: MissionControlClientOptions) {
 }
 
 /**
- * A rig node's own API. Apps reach it through the Mission Control server's relay
+ * A rig node's own API. Apps reach it through the Discovery server's relay
  * (`ServerClient.rig`), which adds the node's token.
  */
-export function createMissionControlClient(
-  options: MissionControlClientOptions,
-): MissionControlClient {
+export function createDiscoveryClient(
+  options: DiscoveryClientOptions,
+): DiscoveryClient {
   const { baseUrl, requestJson } = createRequester(options);
   return {
     baseUrl,
@@ -313,7 +313,7 @@ export function createMissionControlClient(
 export interface ServerHealthResponse {
   readonly ok: boolean;
   readonly version: string;
-  /** `server` for a Mission Control server, `node` for a rig node (older nodes omit it). */
+  /** `server` for a Discovery server, `node` for a rig node (older nodes omit it). */
   readonly role?: "server" | "node" | undefined;
 }
 
@@ -327,7 +327,7 @@ export interface PairedNode {
   readonly error?: string | undefined;
 }
 
-/** The Mission Control server: paired rig PCs, the relay to each, and the AI agents. */
+/** The Discovery server: paired rig PCs, the relay to each, and the AI agents. */
 export interface ServerClient {
   readonly baseUrl: string;
   readonly health: (signal?: AbortSignal) => Promise<ServerHealthResponse>;
@@ -336,7 +336,7 @@ export interface ServerClient {
   readonly pairNode: (url: string, token?: string) => Promise<{ readonly node: PairedNode }>;
   readonly forgetNode: (nodeId: string) => Promise<{ readonly ok: boolean }>;
   /** The given rig PC's API, relayed through this server. */
-  readonly rig: (nodeId: string) => MissionControlClient;
+  readonly rig: (nodeId: string) => DiscoveryClient;
   readonly listAgentProviders: (
     signal?: AbortSignal,
   ) => Promise<{ readonly providers: ReadonlyArray<AgentProviderStatus> }>;
@@ -359,9 +359,9 @@ export interface ServerClient {
   ) => Promise<void>;
 }
 
-export function createServerClient(options: MissionControlClientOptions): ServerClient {
+export function createServerClient(options: DiscoveryClientOptions): ServerClient {
   const { baseUrl, fetchImpl, buildUrl, requestJson } = createRequester(options);
-  const rigClients = new Map<string, MissionControlClient>();
+  const rigClients = new Map<string, DiscoveryClient>();
   return {
     baseUrl,
     health: (signal) => requestJson("GET", "/health", { auth: false, signal }),
@@ -376,7 +376,7 @@ export function createServerClient(options: MissionControlClientOptions): Server
     rig: (nodeId) => {
       const cached = rigClients.get(nodeId);
       if (cached) return cached;
-      const client = createMissionControlClient({
+      const client = createDiscoveryClient({
         ...options,
         baseUrl: `${baseUrl}/api/nodes/${encodeURIComponent(nodeId)}`,
       });
@@ -422,7 +422,7 @@ export function createServerClient(options: MissionControlClientOptions): Server
         } catch {
           // Not JSON; keep the raw text.
         }
-        throw new MissionControlClientError(response.status, code, detail);
+        throw new DiscoveryClientError(response.status, code, detail);
       }
       const reader = response.body?.getReader();
       if (!reader) {

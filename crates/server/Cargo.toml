@@ -1,12 +1,12 @@
 [package]
-name = "mission-control-server"
+name = "discovery-server"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "Mission Control server: pairs your rig nodes and clients, and runs the AI agents that operate them"
+description = "Discovery server: pairs your rig nodes and clients, and runs the AI agents that operate them"
 
 [dependencies]
-mission-control-node = { path = "../node" }
+discovery-node = { path = "../node" }
 async-trait = "0.1"
 axum = { version = "0.8", features = ["ws"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }

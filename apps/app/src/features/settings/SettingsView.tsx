@@ -8,7 +8,7 @@ import { nodeLabel } from "../../lib/fleet";
 import { useNode } from "../../state/nodeContext";
 import { AgentProvidersCard } from "./AgentProvidersCard";
 
-/** Settings for Mission Control itself; each rig's own settings live on its page. */
+/** Settings for Discovery itself; each rig's own settings live on its page. */
 export function SettingsView() {
   const { connection, disconnect } = useNode();
   const { theme } = useUniwind();
@@ -21,7 +21,7 @@ export function SettingsView() {
       <View className="gap-3 rounded-2xl border border-border bg-card p-4">
         <View className="flex-row items-center justify-between gap-3">
           <View className="flex-1">
-            <Text className="text-sm font-semibold">Mission Control server</Text>
+            <Text className="text-sm font-semibold">Discovery server</Text>
             <Text className="text-xs text-muted-foreground">
               {connection ? nodeLabel(connection.baseUrl) : "Not connected"}
             </Text>

@@ -34,7 +34,7 @@ struct RawNodeServerConfig {
 }
 
 pub fn default_node_dir() -> PathBuf {
-    if let Ok(raw) = std::env::var("MISSION_CONTROL_DIR") {
+    if let Ok(raw) = std::env::var("DISCOVERY_DIR") {
         let trimmed = raw.trim();
         if !trimmed.is_empty() {
             return PathBuf::from(trimmed);
@@ -42,7 +42,7 @@ pub fn default_node_dir() -> PathBuf {
     }
     dirs::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join(".mission-control")
+        .join(".discovery")
 }
 
 pub fn config_file_path(base_dir: &Path) -> PathBuf {
@@ -118,7 +118,7 @@ fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
 }
 
 pub fn token_challenge_proof(token: &str, challenge: &str) -> String {
-    let msg = format!("mission-control-health-v1:{challenge}");
+    let msg = format!("discovery-health-v1:{challenge}");
     let mac = hmac_sha256(token.as_bytes(), msg.as_bytes());
     let mut out = String::with_capacity(64);
     for byte in mac {

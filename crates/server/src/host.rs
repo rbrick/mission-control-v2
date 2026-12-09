@@ -1,11 +1,11 @@
-//! Runs a whole Mission Control server: fleet, agents, HTTP server and the rig PC heartbeat.
-//! The `mission-control-server` binary and the desktop app both start it this way.
+//! Runs a whole Discovery server: fleet, agents, HTTP server and the rig PC heartbeat.
+//! The `discovery-server` binary and the desktop app both start it this way.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use mission_control_node::config::{generate_node_token, verify_token_challenge_proof};
-use mission_control_node::discovery::{build_connect_urls, ConnectUrls};
+use discovery_node::config::{generate_node_token, verify_token_challenge_proof};
+use discovery_node::discovery::{build_connect_urls, ConnectUrls};
 
 use crate::agents::{AgentService, GetServerUrlFn, GetTokenFn};
 use crate::config::load_server_config;

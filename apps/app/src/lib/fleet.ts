@@ -1,4 +1,4 @@
-/** The Mission Control server this app is paired with. */
+/** The Discovery server this app is paired with. */
 export interface SavedServerConnection {
   readonly baseUrl: string;
   readonly token: string;

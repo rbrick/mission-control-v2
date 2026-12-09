@@ -16,7 +16,7 @@ use tokio::process::Command;
 use tokio::sync::{mpsc, Mutex};
 use uuid::Uuid;
 
-use mission_control_node::types::{
+use discovery_node::types::{
     AgentChatRole, AgentChatTurn, AgentLoginSession, AgentLoginSessionState, AgentPromptRequest,
     AgentPromptResponse, AgentProviderKind, AgentProviderStatus, AgentStreamEvent,
 };
@@ -351,7 +351,7 @@ impl AgentExecutor for DefaultAgentExecutor {
         let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
         let write = |value: Value| format!("{value}\n");
         let send = if provider == AgentProviderKind::Codex {
-            json!({"id": 0, "method": "initialize", "params": {"clientInfo": {"name": "mission-control", "version": env!("CARGO_PKG_VERSION")}}})
+            json!({"id": 0, "method": "initialize", "params": {"clientInfo": {"name": "discovery", "version": env!("CARGO_PKG_VERSION")}}})
         } else {
             json!({"type": "control_request", "request_id": "models", "request": {"subtype": "initialize"}})
         };
@@ -706,7 +706,7 @@ fn observatory_prompt(rig: Option<&str>) -> String {
         .map(|id| format!("The user has rig {id} open; tools act on it unless you pass another rig from mc_fleet_rigs. "))
         .unwrap_or_default();
     format!(
-        "You are an observatory operations assistant for Mission Control. {rig_ctx}Use the mission-control MCP tools to inspect rig status, catalog targets, sequences, config, and equipment safely. Never slew or start an imaging sequence if the safety monitor reports unsafe conditions. When you suggest targets from mc_observatory_targets, put the fenced block it returns in your reply so the user sees them as cards. When the user should choose or adjust how a target is framed, call mc_observatory_frame and put the fenced block it returns in your reply. To set up a night, call mc_observatory_sequence_load with just the target, the framing and any exposures, dither interval or minimum altitude the user asked for; the node builds startup, waits, cooling, guiding and teardown from the rig's session settings, so don't invent those. For darkness, filters or how long to shoot, call mc_observatory_plan and pass its filterSet and strategy on rather than working out counts yourself. Relay the outline it returns."
+        "You are an observatory operations assistant for Discovery. {rig_ctx}Use the discovery MCP tools to inspect rig status, catalog targets, sequences, config, and equipment safely. Never slew or start an imaging sequence if the safety monitor reports unsafe conditions. When you suggest targets from mc_observatory_targets, put the fenced block it returns in your reply so the user sees them as cards. When the user should choose or adjust how a target is framed, call mc_observatory_frame and put the fenced block it returns in your reply. To set up a night, call mc_observatory_sequence_load with just the target, the framing and any exposures, dither interval or minimum altitude the user asked for; the node builds startup, waits, cooling, guiding and teardown from the rig's session settings, so don't invent those. For darkness, filters or how long to shoot, call mc_observatory_plan and pass its filterSet and strategy on rather than working out counts yourself. Relay the outline it returns."
     )
 }
 
@@ -775,7 +775,7 @@ impl AgentService {
     }
 
     fn unsandboxed_agents_allowed(&self) -> bool {
-        self.non_empty_env("MISSION_CONTROL_ALLOW_UNSANDBOXED_AGENTS") == Some("1")
+        self.non_empty_env("DISCOVERY_ALLOW_UNSANDBOXED_AGENTS") == Some("1")
     }
 
     async fn file_exists(path: &Path) -> bool {
@@ -948,7 +948,7 @@ impl AgentService {
                         auth_method: None,
                         login_command: def.login_command.to_string(),
                         detail: Some(
-                            "Disabled by default for security because OpenCode cannot restrict filesystem or shell tools. Set MISSION_CONTROL_ALLOW_UNSANDBOXED_AGENTS=1 to enable it.".to_string(),
+                            "Disabled by default for security because OpenCode cannot restrict filesystem or shell tools. Set DISCOVERY_ALLOW_UNSANDBOXED_AGENTS=1 to enable it.".to_string(),
                         ),
                     };
                 }
@@ -1008,7 +1008,7 @@ impl AgentService {
                         auth_method: None,
                         login_command: def.login_command.to_string(),
                         detail: Some(
-                            "Disabled by default for security because Gemini CLI cannot restrict filesystem or shell tools. Set MISSION_CONTROL_ALLOW_UNSANDBOXED_AGENTS=1 to enable it.".to_string(),
+                            "Disabled by default for security because Gemini CLI cannot restrict filesystem or shell tools. Set DISCOVERY_ALLOW_UNSANDBOXED_AGENTS=1 to enable it.".to_string(),
                         ),
                     };
                 }
@@ -1088,7 +1088,7 @@ impl AgentService {
         let server_url = (self.get_server_url)();
         let mut session = self.open_antigravity(&executable, vec![json!({
             "type": "http",
-            "name": "mission-control",
+            "name": "discovery",
             "url": mcp_url(server_url.trim_end_matches('/'), request.rig_id.as_deref()),
             "headers": [{ "name": "Authorization", "value": format!("Bearer {token}") }],
         })]).await?;
@@ -1281,7 +1281,7 @@ impl AgentService {
             && !self.unsandboxed_agents_allowed()
         {
             return Err(format!(
-                "{} is disabled by default because its CLI cannot restrict filesystem or shell tools. Set MISSION_CONTROL_ALLOW_UNSANDBOXED_AGENTS=1 on the server to enable it.",
+                "{} is disabled by default because its CLI cannot restrict filesystem or shell tools. Set DISCOVERY_ALLOW_UNSANDBOXED_AGENTS=1 on the server to enable it.",
                 def.name
             ));
         }
@@ -1367,7 +1367,7 @@ impl AgentService {
             .map_err(|e| e.to_string())?;
         let mcp_payload = serde_json::json!({
             "mcpServers": {
-                "mission-control": {
+                "discovery": {
                     "type": "http",
                     "url": mcp_url(&server_url, request.rig_id.as_deref()),
                     "headers": { "Authorization": format!("Bearer {token}") }
@@ -1403,7 +1403,7 @@ impl AgentService {
                 mcp_file.to_string_lossy().to_string(),
                 "--strict-mcp-config".into(),
                 "--allowedTools".into(),
-                "mcp__mission-control__*".into(),
+                "mcp__discovery__*".into(),
                 "--system-prompt".into(),
                 system_prompt,
             ],

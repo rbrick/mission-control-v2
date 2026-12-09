@@ -4,13 +4,13 @@ import {
   framingPrompt,
   parseFrameBlock,
   type Framing,
-} from "@mission-control/protocol/framing";
+} from "@discovery/protocol/framing";
 import {
   parseTargetsBlock,
   TARGETS_BLOCK_LANGUAGE,
   type ObservatoryTargetCandidate,
   type TargetsBlock as TargetsBlockData,
-} from "@mission-control/protocol/targets";
+} from "@discovery/protocol/targets";
 import { Check } from "lucide-react-native";
 import * as React from "react";
 import { View } from "react-native";

@@ -1,4 +1,4 @@
-import { rigSession, type RigConfig } from "@mission-control/protocol/settings";
+import { rigSession, type RigConfig } from "@discovery/protocol/settings";
 import * as React from "react";
 import { View } from "react-native";
 

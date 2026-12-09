@@ -1,4 +1,4 @@
-//! A real rig node and the Mission Control server, in-process: pairing, the relay (HTTP and the
+//! A real rig node and the Discovery server, in-process: pairing, the relay (HTTP and the
 //! camera WebSocket), fleet MCP, agents, and forgetting a node.
 
 use std::collections::HashMap;
@@ -12,17 +12,17 @@ use reqwest::StatusCode;
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
-use mission_control_node::config::load_node_config;
-use mission_control_node::server::{start_node_http_server, ServerOptions as NodeOptions};
-use mission_control_node::service::RigService;
-use mission_control_node::types::AgentProviderKind;
-use mission_control_server::agents::{
+use discovery_node::config::load_node_config;
+use discovery_node::server::{start_node_http_server, ServerOptions as NodeOptions};
+use discovery_node::service::RigService;
+use discovery_node::types::AgentProviderKind;
+use discovery_server::agents::{
     AgentCommandResult, AgentExecutor, AgentProcessHandle, AgentService, GetServerUrlFn, GetTokenFn,
 };
-use mission_control_server::config::{load_server_config, rotate_server_token};
-use mission_control_server::fleet::Fleet;
-use mission_control_server::host::verify_running_server_identity;
-use mission_control_server::server::{start_server, ServerOptions};
+use discovery_server::config::{load_server_config, rotate_server_token};
+use discovery_server::fleet::Fleet;
+use discovery_server::host::verify_running_server_identity;
+use discovery_server::server::{start_server, ServerOptions};
 
 type CallbackPair = (
     Arc<dyn Fn(String) + Send + Sync>,
@@ -163,7 +163,7 @@ impl AgentExecutor for MockExecutor {
         let lines = [
             json!({ "type": "system", "subtype": "init" }),
             json!({ "type": "stream_event", "event": { "type": "content_block_delta", "delta": { "type": "text_delta", "text": "Checking " } } }),
-            json!({ "type": "stream_event", "event": { "type": "content_block_start", "content_block": { "type": "tool_use", "name": "mcp__mission-control__mc_observatory_status" } } }),
+            json!({ "type": "stream_event", "event": { "type": "content_block_start", "content_block": { "type": "tool_use", "name": "mcp__discovery__mc_observatory_status" } } }),
             json!({ "type": "stream_event", "event": { "type": "content_block_delta", "delta": { "type": "input_json_delta", "partial_json": "{\"rigId\":\"test\"}" } } }),
             json!({ "type": "stream_event", "event": { "type": "content_block_delta", "delta": { "type": "text_delta", "text": "M42 is at 48 deg." } } }),
             json!({ "type": "result", "subtype": "success", "result": "M42 is at 48 deg.", "session_id": "sess-1" }),
@@ -223,7 +223,7 @@ async fn pairs_nodes_relays_rigs_and_runs_agents_across_the_fleet() {
     let url_holder = Arc::new(std::sync::RwLock::new(String::new()));
     let url_getter = Arc::clone(&url_holder);
     let get_server_url: GetServerUrlFn = Arc::new(move || url_getter.read().unwrap().clone());
-    let mcp_internal_token = mission_control_node::config::generate_node_token();
+    let mcp_internal_token = discovery_node::config::generate_node_token();
     let mcp_token_for_agents = mcp_internal_token.clone();
     let get_token: GetTokenFn = Arc::new(move || {
         let token = mcp_token_for_agents.clone();
@@ -307,7 +307,7 @@ async fn pairs_nodes_relays_rigs_and_runs_agents_across_the_fleet() {
     let blocked_pair = client
         .get(format!("{}/api/nodes/{node_id}/pair/state", started.url))
         .header("authorization", &auth)
-        .header("x-mission-control", "pair")
+        .header("x-discovery", "pair")
         .send()
         .await
         .unwrap();
@@ -583,7 +583,7 @@ async fn pairs_nodes_relays_rigs_and_runs_agents_across_the_fleet() {
         events,
         vec![
             json!({ "type": "text", "text": "Checking " }),
-            json!({ "type": "tool", "name": "mcp__mission-control__mc_observatory_status" }),
+            json!({ "type": "tool", "name": "mcp__discovery__mc_observatory_status" }),
             json!({ "type": "text", "text": "M42 is at 48 deg." }),
             json!({ "type": "done", "reply": "M42 is at 48 deg.", "sessionId": "sess-1", "durationMs": events[3]["durationMs"] }),
         ]

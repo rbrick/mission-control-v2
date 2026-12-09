@@ -1,5 +1,5 @@
 {
-  "name": "@mission-control/app",
+  "name": "@discovery/app",
   "version": "0.1.0",
   "private": true,
   "main": "index.ts",
@@ -14,7 +14,7 @@
   },
   "dependencies": {
     "@expo/metro-runtime": "~58.0.17",
-    "@mission-control/protocol": "workspace:*",
+    "@discovery/protocol": "workspace:*",
     "@rn-primitives/collapsible": "1.5.2",
     "@rn-primitives/label": "1.5.2",
     "@rn-primitives/portal": "1.5.2",

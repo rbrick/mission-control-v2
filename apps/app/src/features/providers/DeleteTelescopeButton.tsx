@@ -1,4 +1,4 @@
-import type { RigConfig } from "@mission-control/protocol/settings";
+import type { RigConfig } from "@discovery/protocol/settings";
 import * as React from "react";
 import { View } from "react-native";
 
@@ -46,7 +46,7 @@ export function DeleteTelescopeButton({
     <View className="gap-2">
       {confirming ? (
         <>
-          <Text className="text-sm">Delete {rig.name} from Mission Control?</Text>
+          <Text className="text-sm">Delete {rig.name} from Discovery?</Text>
           <View className="flex-row flex-wrap gap-2">
             <Button variant="destructive" size="sm" disabled={disabled || busy} onPress={() => void remove()}>
               <Text>{busy ? "Deleting…" : "Delete telescope"}</Text>

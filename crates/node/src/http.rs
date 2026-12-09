@@ -1,4 +1,4 @@
-//! JSON responses, body parsing and CORS shared by the node and the Mission Control server.
+//! JSON responses, body parsing and CORS shared by the node and the Discovery server.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -91,7 +91,7 @@ impl CorsPolicy {
     }
 
     pub fn from_env(allow_dev_origins: bool) -> Self {
-        let raw = std::env::var("MISSION_CONTROL_CORS_ORIGINS").ok();
+        let raw = std::env::var("DISCOVERY_CORS_ORIGINS").ok();
         Self::from_list(raw.as_deref(), allow_dev_origins)
     }
 

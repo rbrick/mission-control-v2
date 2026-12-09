@@ -1,4 +1,4 @@
-name: Release Mission Control
+name: Release Discovery
 
 on:
   push:
@@ -177,13 +177,13 @@ jobs:
           $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
           wix extension add -g WixToolset.Util.wixext/5.0.2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          wix build installer/windows/mission-control-node.wxs `
+          wix build installer/windows/discovery-node.wxs `
             -ext WixToolset.Util.wixext `
             -arch x64 `
             -d Version="${{ needs.prepare-and-web.outputs.version }}" `
-            -d BinPath="$PWD\dist-release\mission-control-node-windows-x64.exe" `
+            -d BinPath="$PWD\dist-release\discovery-node-windows-x64.exe" `
             -d InstallerDir="$PWD\installer\windows" `
-            -o "$PWD\dist-release\mission-control-node-windows-x64.msi"
+            -o "$PWD\dist-release\discovery-node-windows-x64.msi"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload packaged release assets (${{ matrix.slug }})
@@ -191,8 +191,8 @@ jobs:
         with:
           name: release-${{ matrix.slug }}
           path: |
-            dist-release/mission-control-node-${{ matrix.slug }}*
-            dist-release/mission-control-server-${{ matrix.slug }}*
+            dist-release/discovery-node-${{ matrix.slug }}*
+            dist-release/discovery-server-${{ matrix.slug }}*
 
   build-desktop:
     needs: prepare-and-web
@@ -211,8 +211,8 @@ jobs:
             bundles: dmg
     runs-on: ${{ matrix.os }}
     env:
-      MISSION_CONTROL_EMBED_WEB: "1"
-      MISSION_CONTROL_WEB_DIST: ${{ github.workspace }}/apps/app/dist
+      DISCOVERY_EMBED_WEB: "1"
+      DISCOVERY_WEB_DIST: ${{ github.workspace }}/apps/app/dist
       APPIMAGE_EXTRACT_AND_RUN: "1"
     steps:
       - name: Checkout repository
@@ -258,7 +258,7 @@ jobs:
         run: node scripts/stamp-version.mjs "$RELEASE_VERSION"
 
       - name: Build desktop app (${{ matrix.slug }})
-        run: pnpm --filter @mission-control/desktop tauri build --bundles ${{ matrix.bundles }}
+        run: pnpm --filter @discovery/desktop tauri build --bundles ${{ matrix.bundles }}
 
       - name: Collect desktop installers
         shell: bash
@@ -267,7 +267,7 @@ jobs:
           out=dist-release
           mkdir -p "$out"
           bundle=apps/desktop/src-tauri/target/release/bundle
-          name=mission-control-desktop-${{ matrix.slug }}
+          name=discovery-desktop-${{ matrix.slug }}
           case "${{ matrix.slug }}" in
             linux-x64)
               cp "$bundle"/deb/*.deb "$out/$name.deb"
@@ -286,7 +286,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: release-desktop-${{ matrix.slug }}
-          path: dist-release/mission-control-desktop-*
+          path: dist-release/discovery-desktop-*
 
   build-android:
     needs: prepare-and-web
@@ -386,14 +386,14 @@ jobs:
         run: |
           mkdir -p dist-release
           cp apps/app/android/app/build/outputs/apk/release/app-release.apk \
-            dist-release/mission-control-android-arm64.apk
+            dist-release/discovery-android-arm64.apk
 
       - name: Upload APK artifact
         if: steps.signing.outputs.enabled == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: release-android
-          path: dist-release/mission-control-android-arm64.apk
+          path: dist-release/discovery-android-arm64.apk
 
   publish-release:
     needs: [prepare-and-web, build-rust, build-desktop, build-android]
@@ -426,23 +426,23 @@ jobs:
         run: |
           SHORT_SHA="${GITHUB_SHA::10}"
           cat <<EOF > release-notes.md
-          Automated release of **Mission Control** (commit \`$SHORT_SHA\`).
+          Automated release of **Discovery** (commit \`$SHORT_SHA\`).
 
           Install the **desktop app** (or run the **server** on a homelab) and open it. Run a **rig node** on each rig PC and pair it from the app (Fleet → Pair a rig PC).
 
           ### Desktop app
-          - **\`mission-control-desktop-windows-x64-setup.exe\`**, **\`mission-control-desktop-macos-arm64.dmg\`**, **\`mission-control-desktop-linux-x64.{AppImage,deb}\`** — the full app. On first launch pick **Run it here** to host Mission Control on that computer (rig PCs, your phone and the AI assistant connect to it), or paste the link of a server running elsewhere. Builds are unsigned: on macOS right-click → Open the first time; on Windows choose More info → Run anyway.
+          - **\`discovery-desktop-windows-x64-setup.exe\`**, **\`discovery-desktop-macos-arm64.dmg\`**, **\`discovery-desktop-linux-x64.{AppImage,deb}\`** — the full app. On first launch pick **Run it here** to host Discovery on that computer (rig PCs, your phone and the AI assistant connect to it), or paste the link of a server running elsewhere. Builds are unsigned: on macOS right-click → Open the first time; on Windows choose More info → Run anyway.
 
-          ### Mission Control server
-          - **\`mission-control-server-{windows-x64.zip,linux-x64.tar.gz,linux-arm64.tar.gz,macos-arm64.tar.gz}\`** — single binary with the embedded web UI; extract and run \`start-server.cmd\` / \`./start-server.sh\` (or the bare \`mission-control-server-*\` executables).
+          ### Discovery server
+          - **\`discovery-server-{windows-x64.zip,linux-x64.tar.gz,linux-arm64.tar.gz,macos-arm64.tar.gz}\`** — single binary with the embedded web UI; extract and run \`start-server.cmd\` / \`./start-server.sh\` (or the bare \`discovery-server-*\` executables).
 
           ### Rig node
-          - **\`mission-control-node-windows-x64.exe\`** — download and double-click. It installs itself for your user, finds your rigs, starts at sign-in with a tray icon, and opens the pairing page. Remove it from Windows Settings → Apps.
-          - **\`mission-control-node-windows-x64.msi\`** — the same install for scripted or managed deployment.
-          - **\`mission-control-node-{windows-x64.zip,linux-x64.tar.gz,linux-arm64.tar.gz,macos-arm64.tar.gz}\`** — standalone binaries; \`install-node.ps1\` / \`install-node.sh\` set up the background service.
+          - **\`discovery-node-windows-x64.exe\`** — download and double-click. It installs itself for your user, finds your rigs, starts at sign-in with a tray icon, and opens the pairing page. Remove it from Windows Settings → Apps.
+          - **\`discovery-node-windows-x64.msi\`** — the same install for scripted or managed deployment.
+          - **\`discovery-node-{windows-x64.zip,linux-x64.tar.gz,linux-arm64.tar.gz,macos-arm64.tar.gz}\`** — standalone binaries; \`install-node.ps1\` / \`install-node.sh\` set up the background service.
 
           ### Mobile
-          - **\`mission-control-android-arm64.apk\`** (included when signed with the release keystore) — signed Android APK; connect it with your server's link.
+          - **\`discovery-android-arm64.apk\`** (included when signed with the release keystore) — signed Android APK; connect it with your server's link.
 
           Verify downloads against **\`SHA256SUMS.txt\`**.
           EOF
@@ -459,6 +459,6 @@ jobs:
           gh release create "$TAG" release-assets/* \
             -R "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "Mission Control $TAG" \
+            --title "Discovery $TAG" \
             "$FLAG" \
             --notes-file release-notes.md

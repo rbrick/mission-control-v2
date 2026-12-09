@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Mission Control",
+  "productName": "Discovery",
   "version": "0.1.0",
-  "identifier": "app.missioncontrol.desktop",
+  "identifier": "app.discovery.desktop",
   "build": {
     "frontendDist": "../launcher"
   },
@@ -11,7 +11,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Mission Control",
+        "title": "Discovery",
         "width": 1360,
         "height": 880,
         "minWidth": 380,

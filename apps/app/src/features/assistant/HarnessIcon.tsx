@@ -1,4 +1,4 @@
-import type { AgentProviderKind } from "@mission-control/protocol/agents";
+import type { AgentProviderKind } from "@discovery/protocol/agents";
 import { SvgXml } from "react-native-svg";
 
 // Brand marks from the LobeHub static icon catalog.

@@ -1,5 +1,5 @@
 (() => {
-  const action = (name) => window.location.assign(`https://mission-control-window.invalid/${name}`);
+  const action = (name) => window.location.assign(`https://discovery-window.invalid/${name}`);
   const CONTROLS = __WINDOW_CONTROLS__;
 
   const BUTTON_HTML = {
@@ -56,9 +56,9 @@
         .ne, .sw { cursor: nesw-resize; }
         .nw, .se { cursor: nwse-resize; }
       </style>
-      <header aria-label="Mission Control window">
+      <header aria-label="Discovery window">
         ${leftControls}
-        <div class="drag"><span class="logo" aria-hidden="true">__TELESCOPE_MARK__</span>Mission Control</div>
+        <div class="drag"><span class="logo" aria-hidden="true">__TELESCOPE_MARK__</span>Discovery</div>
         ${controlsOnLeft ? BUTTON_HTML.connection : BUTTON_HTML.connection + rightControls}
       </header>`;
     shadow.querySelector(".drag").addEventListener("mousedown", (event) => {

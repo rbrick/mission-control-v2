@@ -1,5 +1,5 @@
-import { openObservatoryCameraSocket } from "@mission-control/protocol/camera";
-import { createFmp4Muxer, type Fmp4Output } from "@mission-control/protocol/fmp4";
+import { openObservatoryCameraSocket } from "@discovery/protocol/camera";
+import { createFmp4Muxer, type Fmp4Output } from "@discovery/protocol/fmp4";
 import * as React from "react";
 import { ActivityIndicator, View } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";

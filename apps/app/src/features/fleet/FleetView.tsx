@@ -182,7 +182,7 @@ export function PairRigForm({ onDone }: { readonly onDone?: (() => void) | undef
     <View className="gap-3">
       <Text className="text-base font-semibold">Pair a Telescope</Text>
       <Text className="text-xs leading-relaxed text-muted-foreground">
-        Run Mission Control Node on the computer connected to your telescope. Copy the pairing link from its tray icon and paste it here.
+        Run Discovery Node on the computer connected to your telescope. Copy the pairing link from its tray icon and paste it here.
       </Text>
       <Input
         value={link}

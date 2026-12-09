@@ -1,5 +1,5 @@
-import type { AgentModel, AgentProviderKind, AgentProviderStatus } from "@mission-control/protocol/agents";
-import { MissionControlClientError } from "@mission-control/protocol/client";
+import type { AgentModel, AgentProviderKind, AgentProviderStatus } from "@discovery/protocol/agents";
+import { DiscoveryClientError } from "@discovery/protocol/client";
 import { Check, ChevronsUpDown, Search } from "lucide-react-native";
 import * as React from "react";
 import { ActivityIndicator, Pressable, ScrollView, View } from "react-native";
@@ -41,19 +41,19 @@ export function AssistantModelPicker({
     const controller = new AbortController();
     void server.listAgentModels(provider.id, controller.signal).then(({ models }) => {
       if (!Array.isArray(models)) {
-        throw new MissionControlClientError(404, "models_route_missing", "The server did not return a model list.");
+        throw new DiscoveryClientError(404, "models_route_missing", "The server did not return a model list.");
       }
       if (!controller.signal.aborted) setCatalogs((prev) => ({ ...prev, [provider.id]: models }));
     }).catch((cause: unknown) => {
       if (controller.signal.aborted) return;
-      if (cause instanceof MissionControlClientError) {
+      if (cause instanceof DiscoveryClientError) {
         setError(cause.status === 404
-          ? "This Mission Control server does not expose model discovery. Update the server and reopen the picker."
+          ? "This Discovery server does not expose model discovery. Update the server and reopen the picker."
           : cause.code === "models_unavailable"
             ? cause.message
-            : `The Mission Control server returned HTTP ${cause.status}.`);
+            : `The Discovery server returned HTTP ${cause.status}.`);
       } else {
-        setError("Could not reach the Mission Control server for the model list.");
+        setError("Could not reach the Discovery server for the model list.");
       }
     });
     return () => controller.abort();

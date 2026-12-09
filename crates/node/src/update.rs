@@ -7,7 +7,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
-pub const DEFAULT_REPO: &str = "rcw-io/mission-control";
+pub const DEFAULT_REPO: &str = "rcw-io/discovery";
 
 #[derive(Debug, Deserialize)]
 struct Release {
@@ -30,7 +30,7 @@ pub enum UpdateOutcome {
 }
 
 /// The release asset holding this platform's bare executable of `binary`
-/// (`mission-control-node` or `mission-control-server`).
+/// (`discovery-node` or `discovery-server`).
 pub fn platform_asset(binary: &str) -> Option<String> {
     let suffix = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("windows", "x86_64") => "windows-x64.exe",
@@ -103,7 +103,7 @@ fn client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent(concat!("mission-control-node/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("discovery-node/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| e.to_string())
 }
@@ -285,13 +285,13 @@ mod tests {
 
     #[test]
     fn reads_checksums_in_both_sha256sum_formats() {
-        let sums = "AAAA  mission-control-node-linux-x64\nbbbb *dist/mission-control-node-windows-x64.exe\n";
+        let sums = "AAAA  discovery-node-linux-x64\nbbbb *dist/discovery-node-windows-x64.exe\n";
         assert_eq!(
-            expected_sha256(sums, "mission-control-node-linux-x64").as_deref(),
+            expected_sha256(sums, "discovery-node-linux-x64").as_deref(),
             Some("aaaa")
         );
         assert_eq!(
-            expected_sha256(sums, "mission-control-node-windows-x64.exe").as_deref(),
+            expected_sha256(sums, "discovery-node-windows-x64.exe").as_deref(),
             Some("bbbb")
         );
         assert_eq!(expected_sha256(sums, "missing"), None);
@@ -301,7 +301,7 @@ mod tests {
     async fn swaps_the_executable_in_place() {
         let dir = std::env::temp_dir().join(format!("mc-update-{}", uuid::Uuid::new_v4()));
         tokio::fs::create_dir_all(&dir).await.unwrap();
-        let exe = dir.join("mission-control-node.exe");
+        let exe = dir.join("discovery-node.exe");
         tokio::fs::write(&exe, b"old").await.unwrap();
         replace_executable(&exe, b"new").await.unwrap();
         assert_eq!(tokio::fs::read(&exe).await.unwrap(), b"new");
@@ -311,7 +311,7 @@ mod tests {
 
     #[test]
     fn validates_repo_slugs_and_download_hosts() {
-        assert_eq!(validate_repo_slug("rcw-io/mission-control").unwrap(), ("rcw-io", "mission-control"));
+        assert_eq!(validate_repo_slug("rcw-io/discovery").unwrap(), ("rcw-io", "discovery"));
         assert!(validate_repo_slug("bad").is_err());
         assert!(validate_repo_slug("owner/repo/extra").is_err());
         assert!(validate_repo_slug("../evil").is_err());

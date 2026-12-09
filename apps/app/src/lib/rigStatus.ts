@@ -1,7 +1,7 @@
 import type {
   ObservatoryDeviceKind,
   ObservatoryStatus,
-} from "@mission-control/protocol/observatory";
+} from "@discovery/protocol/observatory";
 
 export type Tone = "good" | "busy" | "idle" | "bad";
 

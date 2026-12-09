@@ -1,8 +1,8 @@
 import type {
   ObservatoryDiscoveryReport,
   ObservatoryProviderKind,
-} from "@mission-control/protocol/observatory";
-import type { RigConfig } from "@mission-control/protocol/settings";
+} from "@discovery/protocol/observatory";
+import type { RigConfig } from "@discovery/protocol/settings";
 import { Pencil, Plus, Search, Server } from "lucide-react-native";
 import * as React from "react";
 import { View } from "react-native";

@@ -1,4 +1,4 @@
-//! HTTP surface of the Mission Control server: client auth, the node registry, the relay to rig
+//! HTTP surface of the Discovery server: client auth, the node registry, the relay to rig
 //! nodes, agents, fleet MCP, and the web app.
 
 use std::collections::HashMap;
@@ -20,14 +20,14 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
-use mission_control_node::config::{
+use discovery_node::config::{
     is_valid_bearer_token, is_valid_challenge_nonce, token_challenge_proof,
 };
-use mission_control_node::http::{
+use discovery_node::http::{
     cors_middleware_with_policy, json_error, json_ok, parse_json_body,
     parse_json_value_or_empty, CorsPolicy, WsTicketStore,
 };
-use mission_control_node::types::{AgentPromptRequest, AgentProviderKind};
+use discovery_node::types::{AgentPromptRequest, AgentProviderKind};
 
 use crate::agents::AgentService;
 use crate::fleet::Fleet;

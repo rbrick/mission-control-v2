@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use mission_control_node::config::generate_node_token;
+use discovery_node::config::generate_node_token;
 use serde::{Deserialize, Serialize};
 use tokio::fs;
 use tokio::io::AsyncWriteExt;
@@ -27,7 +27,7 @@ pub struct ServerConfig {
 }
 
 pub fn default_server_dir() -> PathBuf {
-    if let Ok(raw) = std::env::var("MISSION_CONTROL_SERVER_DIR") {
+    if let Ok(raw) = std::env::var("DISCOVERY_SERVER_DIR") {
         let trimmed = raw.trim();
         if !trimmed.is_empty() {
             return PathBuf::from(trimmed);
@@ -35,7 +35,7 @@ pub fn default_server_dir() -> PathBuf {
     }
     dirs::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join(".mission-control-server")
+        .join(".discovery-server")
 }
 
 pub fn config_path(base_dir: &Path) -> PathBuf {

@@ -2,7 +2,7 @@ import {
   DEFAULT_RIG_SESSION,
   type ObservatorySequence,
   type RigSessionConfig,
-} from "@mission-control/protocol/settings";
+} from "@discovery/protocol/settings";
 import { Plus, Trash2 } from "lucide-react-native";
 import * as React from "react";
 import { View } from "react-native";

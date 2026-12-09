@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-PORT="${MISSION_CONTROL_PORT:-3790}"
-BASE_DIR="${MISSION_CONTROL_DIR:-$HOME/.mission-control}"
-INSTALL_DIR="${MISSION_CONTROL_INSTALL_DIR:-$HOME/.local/share/mission-control-node}"
-REPO_URL="https://github.com/rcw-io/mission-control.git"
+PORT="${DISCOVERY_PORT:-3790}"
+BASE_DIR="${DISCOVERY_DIR:-$HOME/.discovery}"
+INSTALL_DIR="${DISCOVERY_INSTALL_DIR:-$HOME/.local/share/discovery-node}"
+REPO_URL="https://github.com/rcw-io/discovery.git"
 BRANCH="main"
 RELEASE_URL=""
 EXPECTED_SHA256=""
@@ -33,7 +33,7 @@ done
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SOURCE_DIR="$INSTALL_DIR/src"
 BIN_DIR="$HOME/.local/bin"
-SERVER_EXE="$BIN_DIR/mission-control-node"
+SERVER_EXE="$BIN_DIR/discovery-node"
 OS_NAME="$(uname -s)"
 ARCH_NAME="$(uname -m)"
 
@@ -115,26 +115,26 @@ verify_sha256_from_sums() {
 
 stop_service() {
   if [ "$OS_NAME" = "Darwin" ]; then
-    local plist="$HOME/Library/LaunchAgents/com.missioncontrol.node.plist"
+    local plist="$HOME/Library/LaunchAgents/com.discovery.node.plist"
     if [ -f "$plist" ]; then
       launchctl bootout "gui/$(id -u)" "$plist" >/dev/null 2>&1 || launchctl unload "$plist" >/dev/null 2>&1 || true
     fi
   else
     if command -v systemctl >/dev/null 2>&1; then
-      systemctl --user stop mission-control-node.service >/dev/null 2>&1 || true
+      systemctl --user stop discovery-node.service >/dev/null 2>&1 || true
     fi
   fi
 }
 
 if [ "$UNINSTALL" -eq 1 ]; then
-  step "Stopping Mission Control Node service"
+  step "Stopping Discovery Node service"
   stop_service
   if [ "$OS_NAME" = "Darwin" ]; then
-    rm -f "$HOME/Library/LaunchAgents/com.missioncontrol.node.plist"
+    rm -f "$HOME/Library/LaunchAgents/com.discovery.node.plist"
   else
     if command -v systemctl >/dev/null 2>&1; then
-      systemctl --user disable mission-control-node.service >/dev/null 2>&1 || true
-      rm -f "$HOME/.config/systemd/user/mission-control-node.service"
+      systemctl --user disable discovery-node.service >/dev/null 2>&1 || true
+      rm -f "$HOME/.config/systemd/user/discovery-node.service"
       systemctl --user daemon-reload >/dev/null 2>&1 || true
     fi
   fi
@@ -143,7 +143,7 @@ if [ "$UNINSTALL" -eq 1 ]; then
   if [ "$PURGE_DATA" -eq 1 ]; then
     rm -rf "$BASE_DIR"
   fi
-  echo "Mission Control Node uninstalled."
+  echo "Discovery Node uninstalled."
   exit 0
 fi
 
@@ -158,10 +158,10 @@ INSTALLED_PAYLOAD=0
 if [ "$FROM_SOURCE" -eq 0 ] && [ -z "$RELEASE_URL" ]; then
   REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
   for cand in \
-    "$SCRIPT_DIR/mission-control-node" \
-    "$SCRIPT_DIR/dist-release/mission-control-node/mission-control-node" \
-    "$REPO_ROOT/dist-release/mission-control-node/mission-control-node" \
-    "$REPO_ROOT/target/release/mission-control-node"; do
+    "$SCRIPT_DIR/discovery-node" \
+    "$SCRIPT_DIR/dist-release/discovery-node/discovery-node" \
+    "$REPO_ROOT/dist-release/discovery-node/discovery-node" \
+    "$REPO_ROOT/target/release/discovery-node"; do
     if [ -f "$cand" ]; then
       step "Installing from local binary ($cand)"
       cp -f "$cand" "$SERVER_EXE"
@@ -181,9 +181,9 @@ if [ "$INSTALLED_PAYLOAD" -eq 0 ] && [ "$FROM_SOURCE" -eq 0 ]; then
   SUFFIX="$(platform_suffix)"
   CANDIDATE_ASSETS=()
   if [ -n "$SUFFIX" ]; then
-    CANDIDATE_ASSETS+=("mission-control-node-${SUFFIX}" "mission-control-node-${SUFFIX}.tar.gz")
+    CANDIDATE_ASSETS+=("discovery-node-${SUFFIX}" "discovery-node-${SUFFIX}.tar.gz")
   fi
-  CANDIDATE_ASSETS+=("mission-control-node.tar.gz")
+  CANDIDATE_ASSETS+=("discovery-node.tar.gz")
 
   DOWNLOADED=""
   if [ -n "$RELEASE_URL" ]; then
@@ -210,7 +210,7 @@ if [ "$INSTALLED_PAYLOAD" -eq 0 ] && [ "$FROM_SOURCE" -eq 0 ]; then
         unzip -q "$DOWNLOADED" -d "$STAGE_DIR"
         ;;
       *)
-        DOWNLOADED="$STAGE_DIR/mission-control-node"
+        DOWNLOADED="$STAGE_DIR/discovery-node"
         curl -fsSL "$RELEASE_URL" -o "$DOWNLOADED"
         if [ -n "$EXPECTED_SHA256" ]; then
           verify_sha256_hex "$DOWNLOADED" "$EXPECTED_SHA256"
@@ -262,7 +262,7 @@ if [ "$INSTALLED_PAYLOAD" -eq 0 ] && [ "$FROM_SOURCE" -eq 0 ]; then
     fi
   fi
 
-  FOUND_BIN="$(find "$STAGE_DIR" -maxdepth 3 -type f -name 'mission-control-node*' ! -name '*.tar.gz' ! -name '*.zip' -print -quit 2>/dev/null || true)"
+  FOUND_BIN="$(find "$STAGE_DIR" -maxdepth 3 -type f -name 'discovery-node*' ! -name '*.tar.gz' ! -name '*.zip' -print -quit 2>/dev/null || true)"
   if [ -n "$FOUND_BIN" ] && [ -f "$FOUND_BIN" ]; then
     cp -f "$FOUND_BIN" "$SERVER_EXE"
     chmod +x "$SERVER_EXE"
@@ -284,9 +284,9 @@ if [ "$INSTALLED_PAYLOAD" -eq 0 ]; then
   else
     git clone --depth 1 --branch "$BRANCH" "$REPO_URL" "$SOURCE_DIR"
   fi
-  step "Building Mission Control Node from source"
-  (cd "$SOURCE_DIR" && cargo build --release -p mission-control-node)
-  cp -f "$SOURCE_DIR/target/release/mission-control-node" "$SERVER_EXE"
+  step "Building Discovery Node from source"
+  (cd "$SOURCE_DIR" && cargo build --release -p discovery-node)
+  cp -f "$SOURCE_DIR/target/release/discovery-node" "$SERVER_EXE"
   chmod +x "$SERVER_EXE"
 fi
 
@@ -295,15 +295,15 @@ step "Scanning for local observatory servers (NINA, ASCOM Alpaca, INDI)"
 
 if [ "$NO_AUTO_START" -eq 0 ]; then
   if [ "$OS_NAME" = "Darwin" ]; then
-    step "Registering LaunchAgent com.missioncontrol.node"
-    PLIST="$HOME/Library/LaunchAgents/com.missioncontrol.node.plist"
+    step "Registering LaunchAgent com.discovery.node"
+    PLIST="$HOME/Library/LaunchAgents/com.discovery.node.plist"
     mkdir -p "$HOME/Library/LaunchAgents"
     cat > "$PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>com.missioncontrol.node</string>
+  <key>Label</key><string>com.discovery.node</string>
   <key>ProgramArguments</key>
   <array>
     <string>$SERVER_EXE</string>
@@ -321,12 +321,12 @@ if [ "$NO_AUTO_START" -eq 0 ]; then
 EOF
     launchctl bootstrap "gui/$(id -u)" "$PLIST" >/dev/null 2>&1 || launchctl load "$PLIST"
   elif command -v systemctl >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1; then
-    step "Registering systemd user unit mission-control-node.service"
+    step "Registering systemd user unit discovery-node.service"
     UNIT_DIR="$HOME/.config/systemd/user"
     mkdir -p "$UNIT_DIR"
-    cat > "$UNIT_DIR/mission-control-node.service" <<EOF
+    cat > "$UNIT_DIR/discovery-node.service" <<EOF
 [Unit]
-Description=Mission Control Observatory Node
+Description=Discovery Observatory Node
 After=network.target
 
 [Service]
@@ -340,7 +340,7 @@ StandardError=append:$BASE_DIR/node.log
 WantedBy=default.target
 EOF
     systemctl --user daemon-reload
-    systemctl --user enable --now mission-control-node.service
+    systemctl --user enable --now discovery-node.service
   else
     echo "No systemd --user or LaunchAgent session detected; start manually with:" >&2
     echo "  $SERVER_EXE serve --port $PORT --base-dir \"$BASE_DIR\"" >&2
@@ -356,6 +356,6 @@ EOF
 fi
 
 echo ""
-echo "Done! Pair this rig PC with your Mission Control server: paste a link below under"
-echo "Rigs -> Pair rig PC in the app, or run: mission-control-server add-node <link>"
+echo "Done! Pair this rig PC with your Discovery server: paste a link below under"
+echo "Rigs -> Pair rig PC in the app, or run: discovery-server add-node <link>"
 "$SERVER_EXE" pair --port "$PORT" --host 0.0.0.0 --base-dir "$BASE_DIR"

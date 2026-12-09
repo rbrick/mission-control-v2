@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use futures_util::future::join_all;
-use mission_control_node::types::ObservatoryRigSummary;
+use discovery_node::types::ObservatoryRigSummary;
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 use uuid::Uuid;
@@ -167,7 +167,7 @@ impl Fleet {
         }
         res.json()
             .await
-            .map_err(|_| format!("{url} is not a Mission Control rig node."))
+            .map_err(|_| format!("{url} is not a Discovery rig node."))
     }
 
     async fn view(&self, node: &PairedNode) -> NodeView {
@@ -203,7 +203,7 @@ impl Fleet {
         let health = self.health(&url, &token).await?;
         if health.role.as_deref() == Some("server") {
             return Err(format!(
-                "{url} is a Mission Control server, not a rig node. Pair the rig PC's node link instead."
+                "{url} is a Discovery server, not a rig node. Pair the rig PC's node link instead."
             ));
         }
         let res = self
@@ -215,7 +215,7 @@ impl Fleet {
             .await
             .map_err(|e| format!("Could not reach {url}: {e}"))?;
         if res.status() == reqwest::StatusCode::UNAUTHORIZED {
-            return Err("The node rejected that token. Run `mission-control-node pair` on the rig PC for a fresh link.".into());
+            return Err("The node rejected that token. Run `discovery-node pair` on the rig PC for a fresh link.".into());
         }
         if !res.status().is_success() {
             return Err(format!("{url} answered HTTP {}.", res.status()));

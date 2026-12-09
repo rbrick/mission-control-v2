@@ -1,4 +1,4 @@
-//! The pairing page: what someone sitting at the rig PC needs to pair it with Mission Control.
+//! The pairing page: what someone sitting at the rig PC needs to pair it with Discovery.
 //! It shows the node token, so it only answers browsers on this PC (loopback peer and a
 //! loopback Host header, which also stops DNS rebinding) and never sends CORS headers.
 
@@ -18,9 +18,9 @@ use crate::discovery::{build_connect_urls, format_rig_summary, RemoteConnectUrl}
 use crate::service::RigService;
 
 pub const PAIRING_PATH: &str = "/pair";
-const RESCAN_HEADER: &str = "x-mission-control";
+const RESCAN_HEADER: &str = "x-discovery";
 
-/// When the Mission Control server last reached this node with its token.
+/// When the Discovery server last reached this node with its token.
 #[derive(Default)]
 pub struct NodeActivity {
     last_contact: Mutex<Option<(SystemTime, IpAddr)>>,
@@ -63,7 +63,7 @@ pub struct ServerContact {
 pub struct PairingSnapshot {
     pub version: String,
     pub rigs: Vec<PairingRig>,
-    /// The link to paste into Mission Control: LAN or Tailscale when there is one.
+    /// The link to paste into Discovery: LAN or Tailscale when there is one.
     pub pairing_link: String,
     pub local_link: String,
     pub remote_links: Vec<RemoteConnectUrl>,
@@ -83,8 +83,8 @@ impl PairingSnapshot {
 
     pub fn server_summary(&self) -> String {
         match &self.server {
-            Some(contact) if contact.seconds_ago < 120 => "Connected to Mission Control".to_string(),
-            Some(contact) => format!("Mission Control last seen {} ago", ago(contact.seconds_ago)),
+            Some(contact) if contact.seconds_ago < 120 => "Connected to Discovery".to_string(),
+            Some(contact) => format!("Discovery last seen {} ago", ago(contact.seconds_ago)),
             None => "Not paired yet".to_string(),
         }
     }
@@ -251,7 +251,7 @@ const PAIRING_HTML: &str = r##"<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Mission Control Node</title>
+<title>Discovery Node</title>
 <style>
   :root { color-scheme: light dark; --bg:#fafafa; --card:#fff; --fg:#09090b; --muted:#71717a; --border:#e4e4e7; --accent:#2563eb; --ok:#16a34a; --warn:#d97706; }
   @media (prefers-color-scheme: dark) { :root { --bg:#09090b; --card:#18181b; --fg:#fafafa; --muted:#a1a1aa; --border:#27272a; --accent:#60a5fa; --ok:#4ade80; --warn:#fbbf24; } }
@@ -274,7 +274,7 @@ const PAIRING_HTML: &str = r##"<!doctype html>
   h2 { font-size:1rem; margin:0; }
 </style>
 <main>
-  <h1>Mission Control Node</h1>
+  <h1>Discovery Node</h1>
   <div class="card">
     <div class="status"><span id="dot" class="dot"></span><span id="server">Loading…</span></div>
     <p class="muted" id="contact"></p>
@@ -282,7 +282,7 @@ const PAIRING_HTML: &str = r##"<!doctype html>
   <div class="card">
     <h2>Pair this rig PC</h2>
     <ol>
-      <li>Open Mission Control and go to <b>Rigs → Pair rig PC</b>.</li>
+      <li>Open Discovery and go to <b>Rigs → Pair rig PC</b>.</li>
       <li>Paste this link:</li>
     </ol>
     <div class="link"><code id="link"></code><button class="primary" data-copy="link">Copy</button></div>
@@ -318,25 +318,25 @@ async function copy(text, btn) {
 }
 let current = null;
 async function refresh() {
-  const res = await fetch("/pair/state", { cache: "no-store", headers: { "x-mission-control": "pair" } });
+  const res = await fetch("/pair/state", { cache: "no-store", headers: { "x-discovery": "pair" } });
   if (!res.ok) return;
   const s = await res.json();
   current = s;
   const live = s.server && s.server.secondsAgo < 120;
   $("dot").className = live ? "dot ok" : "dot";
-  $("server").textContent = live ? "Connected to Mission Control" : s.server ? "Mission Control hasn't checked in lately" : "Waiting for Mission Control";
-  $("contact").textContent = s.server ? `Last contact ${s.server.secondsAgo} s ago from ${s.server.from}.` : "Paste the link below into Mission Control to pair this rig PC.";
+  $("server").textContent = live ? "Connected to Discovery" : s.server ? "Discovery hasn't checked in lately" : "Waiting for Discovery";
+  $("contact").textContent = s.server ? `Last contact ${s.server.secondsAgo} s ago from ${s.server.from}.` : "Paste the link below into Discovery to pair this rig PC.";
   $("link").textContent = s.pairingLink;
   const others = $("others");
   others.replaceChildren(linkRow("This PC", s.localLink), ...s.remoteLinks.map((r) => linkRow(r.label, r.url)));
   $("rigs").replaceChildren(...(s.rigs.length ? s.rigs.map((r) => { const li = document.createElement("li"); li.textContent = `${r.name} (${r.provider})`; return li; }) : [Object.assign(document.createElement("li"), { textContent: "None found yet" })]));
-  $("version").textContent = "Mission Control Node " + s.version;
+  $("version").textContent = "Discovery Node " + s.version;
 }
 document.querySelector("[data-copy=link]").onclick = (e) => current && copy(current.pairingLink, e.target);
 $("rescan").onclick = async () => {
   const btn = $("rescan"); btn.disabled = true; btn.textContent = "Scanning…";
   try {
-    const res = await fetch("/pair/rescan", { method: "POST", headers: { "x-mission-control": "pair" } });
+    const res = await fetch("/pair/rescan", { method: "POST", headers: { "x-discovery": "pair" } });
     const out = res.ok ? await res.json() : null;
     $("rescan-note").textContent = !out ? "Rescan failed." : out.added.length ? "Added " + out.added.join("; ") : (out.warnings[0] || "No new rigs found.");
   } finally { btn.disabled = false; btn.textContent = "Rescan"; refresh(); }

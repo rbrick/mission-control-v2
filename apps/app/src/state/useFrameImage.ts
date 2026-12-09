@@ -1,4 +1,4 @@
-import type { MissionControlClient } from "@mission-control/protocol/client";
+import type { DiscoveryClient } from "@discovery/protocol/client";
 import * as React from "react";
 
 const QUEUE_POLL_MS = 1_500;
@@ -10,7 +10,7 @@ export type FrameImage =
 
 /** Loads one frame's JPEG preview, waiting while the rig PC is still rendering it. */
 export function useFrameImage(
-  client: MissionControlClient | null,
+  client: DiscoveryClient | null,
   rigId: string | undefined,
   index: number | undefined,
 ): { readonly image: FrameImage | null; readonly retry: () => void } {

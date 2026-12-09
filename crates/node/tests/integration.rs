@@ -12,10 +12,10 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, Notify};
 
-use mission_control_node::config::load_node_config;
-use mission_control_node::discovery::DiscoverLocalOptions;
-use mission_control_node::server::{start_node_http_server, ServerOptions};
-use mission_control_node::service::RigService;
+use discovery_node::config::load_node_config;
+use discovery_node::discovery::DiscoverLocalOptions;
+use discovery_node::server::{start_node_http_server, ServerOptions};
+use discovery_node::service::RigService;
 
 struct MockNinaRig {
     port: u16,
@@ -336,7 +336,7 @@ async fn serves_multi_provider_rigs_mcp_and_ws_auth() {
     assert!(pair_page.text().await.unwrap().contains("Pair this rig PC"));
     let pair_state = client
         .get(format!("{}/pair/state", started.url))
-        .header("x-mission-control", "pair")
+        .header("x-discovery", "pair")
         .send()
         .await
         .unwrap();
@@ -355,7 +355,7 @@ async fn serves_multi_provider_rigs_mcp_and_ws_auth() {
     assert_eq!(no_custom_header.status(), StatusCode::FORBIDDEN);
     let with_auth = client
         .get(format!("{}/pair/state", started.url))
-        .header("x-mission-control", "pair")
+        .header("x-discovery", "pair")
         .header("authorization", &auth_header)
         .send()
         .await
@@ -363,7 +363,7 @@ async fn serves_multi_provider_rigs_mcp_and_ws_auth() {
     assert_eq!(with_auth.status(), StatusCode::FORBIDDEN);
     let cross_site = client
         .get(format!("{}/pair/state", started.url))
-        .header("x-mission-control", "pair")
+        .header("x-discovery", "pair")
         .header("sec-fetch-site", "cross-site")
         .send()
         .await
@@ -371,7 +371,7 @@ async fn serves_multi_provider_rigs_mcp_and_ws_auth() {
     assert_eq!(cross_site.status(), StatusCode::FORBIDDEN);
     let rebound = client
         .get(format!("{}/pair/state", started.url))
-        .header("x-mission-control", "pair")
+        .header("x-discovery", "pair")
         .header("host", "evil.example")
         .send()
         .await
@@ -396,7 +396,7 @@ async fn serves_multi_provider_rigs_mcp_and_ws_auth() {
     assert!(started.activity.last_contact().is_some(), "a server's tokened health check counts as contact");
     let pair_state: Value = client
         .get(format!("{}/pair/state", started.url))
-        .header("x-mission-control", "pair")
+        .header("x-discovery", "pair")
         .send()
         .await
         .unwrap()

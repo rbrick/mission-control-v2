@@ -2300,11 +2300,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "mission-control-desktop"
+name = "discovery-desktop"
 version = "0.1.0"
 dependencies = [
- "mission-control-node",
- "mission-control-server",
+ "discovery-node",
+ "discovery-server",
  "serde",
  "serde_json",
  "tauri",
@@ -2314,7 +2314,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "mission-control-node"
+name = "discovery-node"
 version = "0.1.0"
 dependencies = [
  "async-trait",
@@ -2342,7 +2342,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "mission-control-server"
+name = "discovery-server"
 version = "0.1.0"
 dependencies = [
  "async-trait",
@@ -2351,7 +2351,7 @@ dependencies = [
  "clap",
  "dirs 6.0.0",
  "futures-util",
- "mission-control-node",
+ "discovery-node",
  "regex",
  "reqwest 0.12.28",
  "serde",

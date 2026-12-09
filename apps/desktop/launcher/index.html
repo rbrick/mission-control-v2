@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Mission Control</title>
+<title>Discovery</title>
 <link rel="icon" href="telescope.png" />
 <style>
   :root { color-scheme: dark; --bg: #09090b; --card: #111114; --border: #27272a; --text: #fafafa; --muted: #a1a1aa; --accent: #818cf8; --bad: #f87171; }
@@ -31,22 +31,22 @@
 </head>
 <body>
 <main>
-  <div class="brand"><img src="telescope.png" alt="" />Mission Control</div>
+  <div class="brand"><img src="telescope.png" alt="" />Discovery</div>
 
   <section id="starting" hidden>
-    <h1>Starting Mission Control…</h1>
+    <h1>Starting Discovery…</h1>
   </section>
 
   <section id="hosting" class="card" hidden>
-    <h2>This computer is running Mission Control</h2>
+    <h2>This computer is running Discovery</h2>
     <p>Pair your telescopes here. Open one of these links to connect from your phone or another computer.</p>
     <div id="links"></div>
-    <button class="primary" id="open">Open Mission Control</button>
+    <button class="primary" id="open">Open Discovery</button>
   </section>
 
   <div id="choose" style="display:grid;gap:20px">
     <div style="display:grid;gap:6px">
-      <h1 id="title">Where does Mission Control run?</h1>
+      <h1 id="title">Where does Discovery run?</h1>
       <p>Change this anytime using the connection button in the title bar.</p>
     </div>
     <section class="card">
@@ -56,7 +56,7 @@
     </section>
     <section class="card">
       <h2>On another computer</h2>
-      <p>Paste the link your Mission Control server shows (it starts with http://).</p>
+      <p>Paste the link your Discovery server shows (it starts with http://).</p>
       <div class="row">
         <input id="link" placeholder="http://homelab:3780/#token=…" autocomplete="off" spellcheck="false" />
         <button id="connect">Connect</button>

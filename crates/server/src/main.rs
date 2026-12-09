@@ -5,17 +5,17 @@ use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand};
 
-use mission_control_node::discovery::{build_connect_urls, ConnectUrls};
-use mission_control_server::config::{default_server_dir, load_server_config, rotate_server_token};
-use mission_control_server::fleet::Fleet;
-use mission_control_server::host::{agent_service, host, HostOptions, DEFAULT_PORT};
-use mission_control_server::EMBEDDED_WEB_ASSETS;
+use discovery_node::discovery::{build_connect_urls, ConnectUrls};
+use discovery_server::config::{default_server_dir, load_server_config, rotate_server_token};
+use discovery_server::fleet::Fleet;
+use discovery_server::host::{agent_service, host, HostOptions, DEFAULT_PORT};
+use discovery_server::EMBEDDED_WEB_ASSETS;
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "mission-control-server",
+    name = "discovery-server",
     version,
-    about = "Mission Control server: pairs your rig PCs and devices, and runs the AI agents that operate them",
+    about = "Discovery server: pairs your rig PCs and devices, and runs the AI agents that operate them",
     args_conflicts_with_subcommands = true
 )]
 struct Cli {
@@ -32,7 +32,7 @@ enum Commands {
     Serve(ServeArgs),
     /// Print the links that pair a phone, browser or desktop app with this server
     Pair(PairArgs),
-    /// Pair a rig PC from its node link (`mission-control-node pair` prints it)
+    /// Pair a rig PC from its node link (`discovery-node pair` prints it)
     AddNode(AddNodeArgs),
     /// Print or rotate the token clients pair with
     Token(TokenArgs),
@@ -44,20 +44,20 @@ enum Commands {
 
 #[derive(Args, Debug, Clone)]
 struct DirArgs {
-    #[arg(long, env = "MISSION_CONTROL_SERVER_DIR", value_name = "DIR")]
+    #[arg(long, env = "DISCOVERY_SERVER_DIR", value_name = "DIR")]
     base_dir: Option<PathBuf>,
 }
 
 #[derive(Args, Debug, Clone)]
 struct ServeArgs {
-    #[arg(long, env = "MISSION_CONTROL_SERVER_PORT", default_value_t = DEFAULT_PORT)]
+    #[arg(long, env = "DISCOVERY_SERVER_PORT", default_value_t = DEFAULT_PORT)]
     port: u16,
-    #[arg(long, env = "MISSION_CONTROL_SERVER_HOST", default_value = "0.0.0.0")]
+    #[arg(long, env = "DISCOVERY_SERVER_HOST", default_value = "0.0.0.0")]
     host: String,
-    #[arg(long, env = "MISSION_CONTROL_SERVER_DIR", value_name = "DIR")]
+    #[arg(long, env = "DISCOVERY_SERVER_DIR", value_name = "DIR")]
     base_dir: Option<PathBuf>,
     /// Serve the web app from this folder instead of the copy built into the binary
-    #[arg(long, env = "MISSION_CONTROL_WEB_DIR", value_name = "DIR")]
+    #[arg(long, env = "DISCOVERY_WEB_DIR", value_name = "DIR")]
     web_dir: Option<PathBuf>,
     /// Open the web app in the browser once the server is up
     #[arg(long)]
@@ -66,13 +66,13 @@ struct ServeArgs {
 
 #[derive(Args, Debug, Clone)]
 struct PairArgs {
-    #[arg(long, env = "MISSION_CONTROL_SERVER_PORT", default_value_t = DEFAULT_PORT)]
+    #[arg(long, env = "DISCOVERY_SERVER_PORT", default_value_t = DEFAULT_PORT)]
     port: u16,
-    #[arg(long, env = "MISSION_CONTROL_SERVER_HOST", default_value = "0.0.0.0")]
+    #[arg(long, env = "DISCOVERY_SERVER_HOST", default_value = "0.0.0.0")]
     host: String,
     #[arg(long)]
     open: bool,
-    #[arg(long, env = "MISSION_CONTROL_SERVER_DIR", value_name = "DIR")]
+    #[arg(long, env = "DISCOVERY_SERVER_DIR", value_name = "DIR")]
     base_dir: Option<PathBuf>,
 }
 
@@ -83,7 +83,7 @@ struct AddNodeArgs {
     /// The node's token, when `link` is a bare URL
     #[arg(long)]
     token: Option<String>,
-    #[arg(long, env = "MISSION_CONTROL_SERVER_DIR", value_name = "DIR")]
+    #[arg(long, env = "DISCOVERY_SERVER_DIR", value_name = "DIR")]
     base_dir: Option<PathBuf>,
 }
 
@@ -91,7 +91,7 @@ struct AddNodeArgs {
 struct TokenArgs {
     #[arg(long)]
     rotate: bool,
-    #[arg(long, env = "MISSION_CONTROL_SERVER_DIR", value_name = "DIR")]
+    #[arg(long, env = "DISCOVERY_SERVER_DIR", value_name = "DIR")]
     base_dir: Option<PathBuf>,
 }
 
@@ -103,7 +103,7 @@ struct UpdateArgs {
     /// GitHub token, needed while the repository is private
     #[arg(long, env = "GH_TOKEN", hide_env_values = true)]
     token: Option<String>,
-    #[arg(long, env = "MISSION_CONTROL_UPDATE_REPO", default_value = mission_control_node::update::DEFAULT_REPO)]
+    #[arg(long, env = "DISCOVERY_UPDATE_REPO", default_value = discovery_node::update::DEFAULT_REPO)]
     repo: String,
 }
 
@@ -139,7 +139,7 @@ fn strip_fragment(url: &str) -> &str {
 }
 
 fn print_client_links(urls: &ConnectUrls, token: &str, show_secrets: bool) {
-    println!("Open Mission Control (or paste a link into the app) to connect:");
+    println!("Open Discovery (or paste a link into the app) to connect:");
     if show_secrets {
         println!("  This machine:  {}", urls.local_url);
         for remote in &urls.remote_urls {
@@ -151,7 +151,7 @@ fn print_client_links(urls: &ConnectUrls, token: &str, show_secrets: bool) {
         for remote in &urls.remote_urls {
             println!("  {}:  {}", remote.label, strip_fragment(&remote.url));
         }
-        println!("Client token:    [omitted from logs; run `mission-control-server token` in a terminal]");
+        println!("Client token:    [omitted from logs; run `discovery-server token` in a terminal]");
     }
 }
 
@@ -214,7 +214,7 @@ async fn run_serve(args: ServeArgs) -> Result<(), String> {
     .await?;
 
     println!(
-        "Mission Control server listening on {} (dir: {})",
+        "Discovery server listening on {} (dir: {})",
         hosted.url,
         base_dir.display()
     );
@@ -225,7 +225,7 @@ async fn run_serve(args: ServeArgs) -> Result<(), String> {
     }
     print_client_links(&hosted.links, &hosted.token, std::io::stdout().is_terminal());
     println!(
-        "Rig PCs paired:  {} (pair more from the app under Rigs, or with `mission-control-server add-node <link>`)",
+        "Rig PCs paired:  {} (pair more from the app under Rigs, or with `discovery-server add-node <link>`)",
         hosted.node_count
     );
     if args.open {
@@ -281,7 +281,7 @@ async fn run_cli() -> Result<(), String> {
             let agents = agent_service(
                 base_dir.join("agents"),
                 url,
-                mission_control_node::config::generate_node_token(),
+                discovery_node::config::generate_node_token(),
             );
             let providers = agents.list_providers().await;
             println!("{}", serde_json::to_string_pretty(&providers).map_err(|e| e.to_string())?);
@@ -289,17 +289,17 @@ async fn run_cli() -> Result<(), String> {
             Ok(())
         }
         Commands::Update(args) => {
-            use mission_control_node::update::{run_update, UpdateOutcome};
+            use discovery_node::update::{run_update, UpdateOutcome};
             let token = args
                 .token
                 .or_else(|| std::env::var("GITHUB_TOKEN").ok())
                 .filter(|t| !t.trim().is_empty());
-            match run_update("mission-control-server", &args.repo, token.as_deref(), args.check).await? {
+            match run_update("discovery-server", &args.repo, token.as_deref(), args.check).await? {
                 UpdateOutcome::UpToDate { version } => {
-                    println!("Mission Control server {version} is up to date.");
+                    println!("Discovery server {version} is up to date.");
                 }
                 UpdateOutcome::Available { current, latest } => {
-                    println!("Update available: {current} -> {latest}. Run `mission-control-server update` to install it.");
+                    println!("Update available: {current} -> {latest}. Run `discovery-server update` to install it.");
                 }
                 UpdateOutcome::Updated { from, to, path } => {
                     println!("Updated {from} -> {to} at {}. Restart the server to run it.", path.display());

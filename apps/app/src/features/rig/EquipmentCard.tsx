@@ -2,7 +2,7 @@ import type {
   ObservatoryDeviceKind,
   ObservatoryEquipmentCommand,
   ObservatoryStatus,
-} from "@mission-control/protocol/observatory";
+} from "@discovery/protocol/observatory";
 import {
   Camera,
   CloudSun,

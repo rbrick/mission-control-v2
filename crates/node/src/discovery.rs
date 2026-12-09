@@ -21,7 +21,7 @@ const ALPACA_DISCOVERY_PORT: u16 = 32227;
 const ALPACA_DISCOVERY_WAIT_MS: u64 = 350;
 
 pub const NINA_PLUGIN_MISSING_WARNING: &str =
-    "NINA was found, but the 'Advanced API' plugin was not detected in %LOCALAPPDATA%\\NINA\\Plugins. Install and enable 'Advanced API' in NINA's Plugins tab so Mission Control can connect.";
+    "NINA was found, but the 'Advanced API' plugin was not detected in %LOCALAPPDATA%\\NINA\\Plugins. Install and enable 'Advanced API' in NINA's Plugins tab so Discovery can connect.";
 
 fn parse_nina_root_tag(xml: &str, target_tag: &str) -> Option<String> {
     static TAG_RE: OnceLock<Regex> = OnceLock::new();

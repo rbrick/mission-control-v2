@@ -7,7 +7,7 @@ android
 web-build
 *.tsbuildinfo
 .vite-plus
-.mission-control
+.discovery
 *.log
 uniwind-types.d.ts
 /target

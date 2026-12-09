@@ -1,9 +1,9 @@
 [package]
-name = "mission-control-node"
+name = "discovery-node"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "Mission Control rig node: bridges a rig PC's observatory software (NINA, ASCOM Alpaca, INDI) to a Mission Control server"
+description = "Discovery rig node: bridges a rig PC's observatory software (NINA, ASCOM Alpaca, INDI) to a Discovery server"
 
 [dependencies]
 async-trait = "0.1"

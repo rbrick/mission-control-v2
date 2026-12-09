@@ -108,10 +108,10 @@ export const parseAgentStreamChunk = (
   return { events, rest };
 };
 
-/** Short label for a tool call, e.g. "mcp__mission-control__mc_observatory_status" -> "observatory status". */
+/** Short label for a tool call, e.g. "mcp__discovery__mc_observatory_status" -> "observatory status". */
 export const agentToolLabel = (name: string) =>
   name
     .replace(/^mcp__[^_]+(?:-[^_]+)*__/, "")
-    .replace(/^mcp_mission-control_/, "")
+    .replace(/^mcp_discovery_/, "")
     .replace(/^mc_/, "")
     .replace(/_/g, " ");

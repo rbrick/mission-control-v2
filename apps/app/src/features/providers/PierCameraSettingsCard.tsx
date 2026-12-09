@@ -2,8 +2,8 @@ import type {
   ObservatoryCameraDevice,
   ObservatoryCameraServerAction,
   ObservatoryCameraServerStatus,
-} from "@mission-control/protocol/observatory";
-import type { CameraServerConfig } from "@mission-control/protocol/settings";
+} from "@discovery/protocol/observatory";
+import type { CameraServerConfig } from "@discovery/protocol/settings";
 import { ChevronDown, ChevronUp, Download, Search, Video } from "lucide-react-native";
 import * as React from "react";
 import { View } from "react-native";

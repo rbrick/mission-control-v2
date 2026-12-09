@@ -6,9 +6,9 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use mission_control_node::discovery::build_connect_urls;
-use mission_control_server::config::{default_server_dir, load_server_config};
-use mission_control_server::host::{
+use discovery_node::discovery::build_connect_urls;
+use discovery_server::config::{default_server_dir, load_server_config};
+use discovery_server::host::{
     host, verify_running_server_identity, HostOptions, HostedServer, DEFAULT_PORT,
 };
 use serde::{Deserialize, Serialize};
@@ -102,10 +102,10 @@ fn navigate(app: &AppHandle, url: &str) -> Result<(), String> {
 
 /// Release builds embed the web app in the server; dev builds serve the last `pnpm run build:web`.
 fn web_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("MISSION_CONTROL_WEB_DIR") {
+    if let Some(dir) = std::env::var_os("DISCOVERY_WEB_DIR") {
         return Some(PathBuf::from(dir));
     }
-    (mission_control_server::EMBEDDED_WEB_ASSETS.is_empty() && cfg!(debug_assertions))
+    (discovery_server::EMBEDDED_WEB_ASSETS.is_empty() && cfg!(debug_assertions))
         .then(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../app/dist")))
 }
 
@@ -143,7 +143,7 @@ async fn start_hosting(app: AppHandle) {
                         Ok(build_connect_urls(DEFAULT_PORT, "127.0.0.1", &config.token).local_url)
                     }
                     _ => Err(format!(
-                        "Couldn't start Mission Control on port {DEFAULT_PORT}: {err}"
+                        "Couldn't start Discovery on port {DEFAULT_PORT}: {err}"
                     )),
                 },
             }
@@ -378,7 +378,7 @@ fn window_chrome() -> tauri::plugin::TauriPlugin<tauri::Wry> {
         .on_navigation(|webview, url| {
             // The desktop can open a remote server. Keep its IPC permissions unchanged
             // and intercept only these fixed window actions, without loading the URL.
-            if url.scheme() != "https" || url.host_str() != Some("mission-control-window.invalid") {
+            if url.scheme() != "https" || url.host_str() != Some("discovery-window.invalid") {
                 return true;
             }
             let window = webview.window();
@@ -439,7 +439,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![launcher_state, host_here, connect_to, open_app])
         .build(tauri::generate_context!())
-        .expect("failed to start Mission Control")
+        .expect("failed to start Discovery")
         .run(|app, event| {
             if let RunEvent::Exit = event {
                 let desktop = app.state::<Desktop>();

@@ -4,9 +4,9 @@ import { EMPTY_SESSION, parseSession, type SavedSession } from "./fleet";
 
 export type { SavedServerConnection, SavedSession } from "./fleet";
 
-const STORAGE_KEY = "mission_control_session_v2";
+const STORAGE_KEY = "discovery_session_v2";
 // Older builds paired with rig nodes directly; those links don't work against a server.
-const RETIRED_KEYS = ["mission_control_fleet_v1", "mission_control_connection_v1"];
+const RETIRED_KEYS = ["discovery_fleet_v1", "discovery_connection_v1"];
 let memoryFallback: SavedSession = EMPTY_SESSION;
 
 export async function loadSession(): Promise<SavedSession> {

@@ -47,7 +47,7 @@ pub fn open(target: impl AsRef<OsStr>) {
 
 pub fn message_box(text: &str, is_error: bool) {
     let text = wide(text);
-    let caption = wide("Mission Control Node");
+    let caption = wide("Discovery Node");
     let icon = if is_error { MB_ICONERROR } else { MB_ICONINFORMATION };
     unsafe {
         MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), MB_OK | icon);

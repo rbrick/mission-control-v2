@@ -1,4 +1,4 @@
-import type { ObservatoryStatus } from "@mission-control/protocol/observatory";
+import type { ObservatoryStatus } from "@discovery/protocol/observatory";
 import { ChevronLeft, ChevronRight, Image as ImageIcon } from "lucide-react-native";
 import * as React from "react";
 import { ActivityIndicator, Image, Pressable, View } from "react-native";

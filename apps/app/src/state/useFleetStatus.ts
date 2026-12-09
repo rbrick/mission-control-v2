@@ -1,5 +1,5 @@
-import type { MissionControlClient } from "@mission-control/protocol/client";
-import type { ObservatoryStatus } from "@mission-control/protocol/observatory";
+import type { DiscoveryClient } from "@discovery/protocol/client";
+import type { ObservatoryStatus } from "@discovery/protocol/observatory";
 import * as React from "react";
 
 import { fleetRigKey } from "../lib/fleet";
@@ -14,7 +14,7 @@ export interface FleetRig {
   readonly rigId: string | undefined;
   readonly name: string;
   readonly provider: string | undefined;
-  readonly client: MissionControlClient;
+  readonly client: DiscoveryClient;
   readonly status: ObservatoryStatus | null;
   readonly error: string | null;
 }

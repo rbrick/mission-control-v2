@@ -1,4 +1,4 @@
-import type { ObservatoryStatus } from "@mission-control/protocol/observatory";
+import type { ObservatoryStatus } from "@discovery/protocol/observatory";
 import { ImageOff } from "lucide-react-native";
 import { ActivityIndicator, Image, Platform, View } from "react-native";
 

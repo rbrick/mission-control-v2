@@ -1,4 +1,4 @@
-import type { ObservatorySequence } from "@mission-control/protocol/settings";
+import type { ObservatorySequence } from "@discovery/protocol/settings";
 
 export interface ExposureRowDraft {
   readonly id: string;

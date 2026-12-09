@@ -92,7 +92,7 @@ if (pkg !== "node" && pkg !== "server") {
 if (embedWeb && pkg !== "server") {
   throw new Error("--embed-web only applies to --package server (the node has no web UI).");
 }
-const crate = `mission-control-${pkg}`;
+const crate = `discovery-${pkg}`;
 
 if (embedWeb && !NodeFS.existsSync(NodePath.join(webDist, "index.html"))) {
   throw new Error(
@@ -113,13 +113,13 @@ if (useWsl) {
   const lines = [
     "set -euo pipefail",
     'export PATH="$HOME/.cargo/bin:$PATH"',
-    'export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/mission-control-target}"',
+    'export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/discovery-target}"',
     `cd ${shellQuote(wslRepo)}`,
   ];
 
   if (embedWeb) {
-    lines.push("export MISSION_CONTROL_EMBED_WEB=1");
-    lines.push(`export MISSION_CONTROL_WEB_DIST=${shellQuote(wslWebDist)}`);
+    lines.push("export DISCOVERY_EMBED_WEB=1");
+    lines.push(`export DISCOVERY_WEB_DIST=${shellQuote(wslWebDist)}`);
   }
 
   if (checkWindows) {
@@ -162,8 +162,8 @@ if (useWsl) {
 } else {
   const env = { ...process.env };
   if (embedWeb) {
-    env.MISSION_CONTROL_EMBED_WEB = "1";
-    env.MISSION_CONTROL_WEB_DIST = webDist;
+    env.DISCOVERY_EMBED_WEB = "1";
+    env.DISCOVERY_WEB_DIST = webDist;
   }
 
   const runCargo = (cargoArgs) => {

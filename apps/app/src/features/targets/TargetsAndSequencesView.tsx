@@ -1,11 +1,11 @@
-import { fieldOfView, framingPrompt, type Framing } from "@mission-control/protocol/framing";
-import { rigSession, type ObservatorySequence } from "@mission-control/protocol/settings";
+import { fieldOfView, framingPrompt, type Framing } from "@discovery/protocol/framing";
+import { rigSession, type ObservatorySequence } from "@discovery/protocol/settings";
 import type {
   ObservatoryTargetCandidate,
   ObservatoryTargetKind,
   ObservatoryTargetSort,
   ObservatoryTargets,
-} from "@mission-control/protocol/targets";
+} from "@discovery/protocol/targets";
 import { Compass, Pencil, Play, Plus, Search, Square, Trash2, X } from "lucide-react-native";
 import * as React from "react";
 import { View } from "react-native";

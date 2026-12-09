@@ -1,4 +1,4 @@
-import type { ObservatoryStatus } from "@mission-control/protocol/observatory";
+import type { ObservatoryStatus } from "@discovery/protocol/observatory";
 import { describe, expect, it } from "vite-plus/test";
 
 import { ago, currentTarget, deviceReading, rigActivity, splitDevices } from "./rigStatus.ts";

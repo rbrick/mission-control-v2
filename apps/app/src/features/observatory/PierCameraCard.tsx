@@ -2,7 +2,7 @@ import type {
   ObservatoryCameraServerAction,
   ObservatoryCameraServerStatus,
   ObservatoryStatus,
-} from "@mission-control/protocol/observatory";
+} from "@discovery/protocol/observatory";
 import { Play, Server, Square, Video } from "lucide-react-native";
 import * as React from "react";
 import { View } from "react-native";

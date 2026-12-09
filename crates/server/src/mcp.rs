@@ -2,7 +2,7 @@
 //! that lists the whole fleet. Calls are relayed to the node that owns the rig.
 
 use axum::http::StatusCode;
-use mission_control_node::mcp::node_mcp_tools;
+use discovery_node::mcp::node_mcp_tools;
 use serde_json::{json, Map, Value};
 
 use crate::fleet::Fleet;
@@ -157,7 +157,7 @@ pub async fn handle_fleet_mcp(fleet: &Fleet, payload: Value, default_rig: Option
             "result": {
                 "protocolVersion": "2025-03-26",
                 "capabilities": { "tools": {} },
-                "serverInfo": { "name": "mission-control-server", "version": env!("CARGO_PKG_VERSION") }
+                "serverInfo": { "name": "discovery-server", "version": env!("CARGO_PKG_VERSION") }
             }
         }),
         "ping" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),

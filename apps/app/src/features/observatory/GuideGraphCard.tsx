@@ -1,4 +1,4 @@
-import type { ObservatoryGuiding } from "@mission-control/protocol/observatory";
+import type { ObservatoryGuiding } from "@discovery/protocol/observatory";
 import { Activity } from "lucide-react-native";
 import * as React from "react";
 import { View } from "react-native";

@@ -7,22 +7,22 @@ use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand};
 
-use mission_control_node::config::{
+use discovery_node::config::{
     config_file_path, default_node_dir, load_node_config, rotate_node_token, NodeServerConfig,
 };
-use mission_control_node::discovery::{
+use discovery_node::discovery::{
     build_connect_urls, discover_local_observatories, format_rig_summary, ConnectUrls,
     DiscoverLocalOptions,
 };
-use mission_control_node::server::{start_node_http_server, ServerOptions, StartedNodeServer};
-use mission_control_node::service::RigService;
-use mission_control_node::types::{ObservatoryDiscoveryReport, RigConfig};
+use discovery_node::server::{start_node_http_server, ServerOptions, StartedNodeServer};
+use discovery_node::service::RigService;
+use discovery_node::types::{ObservatoryDiscoveryReport, RigConfig};
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "mission-control-node",
+    name = "discovery-node",
     version,
-    about = "Mission Control rig node: bridges this PC's observatory software to your Mission Control server",
+    about = "Discovery rig node: bridges this PC's observatory software to your Discovery server",
     args_conflicts_with_subcommands = true
 )]
 struct Cli {
@@ -41,7 +41,7 @@ enum Commands {
     Setup(SetupArgs),
     /// Scan local NINA, ASCOM Alpaca, and INDI servers without saving
     Discover(DiscoverArgs),
-    /// Print the links that pair this rig PC with a Mission Control server
+    /// Print the links that pair this rig PC with a Discovery server
     Pair(PairArgs),
     /// Print or rotate the node bearer token
     Token(TokenArgs),
@@ -71,17 +71,17 @@ struct UpdateArgs {
     /// GitHub token, needed while the repository is private
     #[arg(long, env = "GH_TOKEN", hide_env_values = true)]
     token: Option<String>,
-    #[arg(long, env = "MISSION_CONTROL_UPDATE_REPO", default_value = mission_control_node::update::DEFAULT_REPO)]
+    #[arg(long, env = "DISCOVERY_UPDATE_REPO", default_value = discovery_node::update::DEFAULT_REPO)]
     repo: String,
 }
 
 #[derive(Args, Debug, Clone)]
 struct ServeArgs {
-    #[arg(long, env = "MISSION_CONTROL_PORT", default_value_t = 3790)]
+    #[arg(long, env = "DISCOVERY_PORT", default_value_t = 3790)]
     port: u16,
-    #[arg(long, env = "MISSION_CONTROL_HOST", default_value = "0.0.0.0")]
+    #[arg(long, env = "DISCOVERY_HOST", default_value = "0.0.0.0")]
     host: String,
-    #[arg(long, env = "MISSION_CONTROL_DIR", value_name = "DIR")]
+    #[arg(long, env = "DISCOVERY_DIR", value_name = "DIR")]
     base_dir: Option<PathBuf>,
     #[arg(long)]
     no_auto_detect: bool,
@@ -93,11 +93,11 @@ struct SetupArgs {
     force: bool,
     #[arg(long)]
     json: bool,
-    #[arg(long, env = "MISSION_CONTROL_PORT", default_value_t = 3790)]
+    #[arg(long, env = "DISCOVERY_PORT", default_value_t = 3790)]
     port: u16,
-    #[arg(long, env = "MISSION_CONTROL_HOST", default_value = "0.0.0.0")]
+    #[arg(long, env = "DISCOVERY_HOST", default_value = "0.0.0.0")]
     host: String,
-    #[arg(long, env = "MISSION_CONTROL_DIR", value_name = "DIR")]
+    #[arg(long, env = "DISCOVERY_DIR", value_name = "DIR")]
     base_dir: Option<PathBuf>,
 }
 
@@ -105,17 +105,17 @@ struct SetupArgs {
 struct DiscoverArgs {
     #[arg(long)]
     json: bool,
-    #[arg(long, env = "MISSION_CONTROL_DIR", value_name = "DIR")]
+    #[arg(long, env = "DISCOVERY_DIR", value_name = "DIR")]
     base_dir: Option<PathBuf>,
 }
 
 #[derive(Args, Debug, Clone)]
 struct PairArgs {
-    #[arg(long, env = "MISSION_CONTROL_PORT", default_value_t = 3790)]
+    #[arg(long, env = "DISCOVERY_PORT", default_value_t = 3790)]
     port: u16,
-    #[arg(long, env = "MISSION_CONTROL_HOST", default_value = "0.0.0.0")]
+    #[arg(long, env = "DISCOVERY_HOST", default_value = "0.0.0.0")]
     host: String,
-    #[arg(long, env = "MISSION_CONTROL_DIR", value_name = "DIR")]
+    #[arg(long, env = "DISCOVERY_DIR", value_name = "DIR")]
     base_dir: Option<PathBuf>,
 }
 
@@ -123,7 +123,7 @@ struct PairArgs {
 struct TokenArgs {
     #[arg(long)]
     rotate: bool,
-    #[arg(long, env = "MISSION_CONTROL_DIR", value_name = "DIR")]
+    #[arg(long, env = "DISCOVERY_DIR", value_name = "DIR")]
     base_dir: Option<PathBuf>,
 }
 
@@ -131,9 +131,9 @@ struct TokenArgs {
 struct StatusArgs {
     #[arg(long)]
     url: Option<String>,
-    #[arg(long, env = "MISSION_CONTROL_PORT", default_value_t = 3790)]
+    #[arg(long, env = "DISCOVERY_PORT", default_value_t = 3790)]
     port: u16,
-    #[arg(long, env = "MISSION_CONTROL_DIR", value_name = "DIR")]
+    #[arg(long, env = "DISCOVERY_DIR", value_name = "DIR")]
     base_dir: Option<PathBuf>,
 }
 
@@ -203,7 +203,7 @@ fn strip_fragment(url: &str) -> &str {
 }
 
 fn print_connect_urls(urls: &ConnectUrls, token: &str, show_secrets: bool) {
-    println!("Pair this rig PC with your Mission Control server (Rigs -> Pair rig PC) using one of:");
+    println!("Pair this rig PC with your Discovery server (Rigs -> Pair rig PC) using one of:");
     if show_secrets {
         println!("  This machine:  {}", urls.local_url);
         for remote in &urls.remote_urls {
@@ -215,7 +215,7 @@ fn print_connect_urls(urls: &ConnectUrls, token: &str, show_secrets: bool) {
         for remote in &urls.remote_urls {
             println!("  {}:  {}", remote.label, strip_fragment(&remote.url));
         }
-        println!("Bearer token:    [omitted from logs; run `mission-control-node pair` in a terminal or open http://127.0.0.1:3790/pair locally]");
+        println!("Bearer token:    [omitted from logs; run `discovery-node pair` in a terminal or open http://127.0.0.1:3790/pair locally]");
     }
 }
 
@@ -280,7 +280,7 @@ async fn start_node(args: &ServeArgs, show_secrets: bool) -> Result<RunningNode,
     let urls = build_connect_urls(started.port, &args.host, &config.token);
 
     println!(
-        "Mission Control rig node {} listening on {} (dir: {})",
+        "Discovery rig node {} listening on {} (dir: {})",
         env!("CARGO_PKG_VERSION"),
         started.url,
         base_dir.display()
@@ -300,7 +300,7 @@ async fn start_node(args: &ServeArgs, show_secrets: bool) -> Result<RunningNode,
         println!("Configured rigs:       {}", joined.join("; "));
     } else {
         println!(
-            "Configured rigs:       none (run 'mission-control-node setup', or add them from the Mission Control app)"
+            "Configured rigs:       none (run 'discovery-node setup', or add them from the Discovery app)"
         );
     }
     for warning in &first_boot_warnings {
@@ -320,7 +320,7 @@ async fn run_serve(args: ServeArgs) -> Result<(), String> {
 
 #[cfg(windows)]
 async fn run_tray(args: ServeArgs) -> Result<(), String> {
-    use mission_control_node::pairing::{pairing_snapshot, PairingState};
+    use discovery_node::pairing::{pairing_snapshot, PairingState};
     use tokio::sync::mpsc::unbounded_channel;
 
     let base_dir = args.base_dir.clone().unwrap_or_else(default_node_dir);
@@ -394,17 +394,17 @@ async fn run_cli() -> Result<(), String> {
             desktop::uninstall(&base_dir, quiet)
         }
         Commands::Update(args) => {
-            use mission_control_node::update::{run_update, UpdateOutcome};
+            use discovery_node::update::{run_update, UpdateOutcome};
             let token = args
                 .token
                 .or_else(|| std::env::var("GITHUB_TOKEN").ok())
                 .filter(|t| !t.trim().is_empty());
-            match run_update("mission-control-node", &args.repo, token.as_deref(), args.check).await? {
+            match run_update("discovery-node", &args.repo, token.as_deref(), args.check).await? {
                 UpdateOutcome::UpToDate { version } => {
-                    println!("Mission Control Node {version} is up to date.");
+                    println!("Discovery Node {version} is up to date.");
                 }
                 UpdateOutcome::Available { current, latest } => {
-                    println!("Update available: {current} -> {latest}. Run `mission-control-node update` to install it.");
+                    println!("Update available: {current} -> {latest}. Run `discovery-node update` to install it.");
                 }
                 UpdateOutcome::Updated { from, to, path } => {
                     println!("Updated {from} -> {to} at {}.", path.display());
@@ -529,7 +529,7 @@ fn double_click() -> bool {
     if std::env::args_os().len() > 1 {
         return false;
     }
-    let defaults = Cli::parse_from(["mission-control-node"]).serve;
+    let defaults = Cli::parse_from(["discovery-node"]).serve;
     let base_dir = defaults.base_dir.unwrap_or_else(default_node_dir);
     if let Err(err) = desktop::launch(defaults.port, &base_dir, false) {
         desktop::message_box(&err, true);

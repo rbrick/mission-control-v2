@@ -1,4 +1,4 @@
-import type { FilterRole, MountPosition, RigSessionConfig } from "@mission-control/protocol/settings";
+import type { FilterRole, MountPosition, RigSessionConfig } from "@discovery/protocol/settings";
 import * as React from "react";
 import { View } from "react-native";
 
