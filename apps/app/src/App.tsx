@@ -1,5 +1,5 @@
 import { PortalHost } from "@rn-primitives/portal";
-import { ChevronLeft, LayoutGrid, Plus, Settings, Sparkles } from "lucide-react-native";
+import { ChevronLeft, Moon, Plus, Settings, Sparkles } from "lucide-react-native";
 import * as React from "react";
 import { Image, Platform, Pressable, ScrollView, StatusBar, useWindowDimensions, View } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
@@ -68,8 +68,8 @@ function Sidebar({
         <Brand />
       </View>
       <NavItem active={page === "fleet"} onPress={() => onPage("fleet")}>
-        <LayoutGrid size={15} color="#a1a1aa" />
-        <Text className="text-sm">Fleet</Text>
+        <Moon size={15} color="#a1a1aa" />
+        <Text className="text-sm">Tonight</Text>
       </NavItem>
       <View className="gap-0.5">
         <View className="flex-row items-center justify-between px-2.5 pb-1.5">
@@ -224,7 +224,7 @@ function DiscoveryShell() {
               ) : (
                 <Pressable className="flex-row items-center gap-1" onPress={() => setPage("fleet")}>
                   <ChevronLeft size={16} color="#a1a1aa" />
-                  <Text className="text-sm text-muted-foreground">Fleet</Text>
+                  <Text className="text-sm text-muted-foreground">Tonight</Text>
                 </Pressable>
               )}
               <Pressable accessibilityLabel="Settings" onPress={() => setPage("settings")} className="p-1">

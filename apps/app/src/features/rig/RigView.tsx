@@ -224,7 +224,7 @@ export function RigView({
         {wide ? (
           <View className="flex-row items-center gap-1">
             <Pressable onPress={onBack}>
-              <Text className="text-xs text-muted-foreground web:hover:text-foreground">Fleet</Text>
+              <Text className="text-xs text-muted-foreground web:hover:text-foreground">Tonight</Text>
             </Pressable>
             <ChevronRight size={12} color="#71717a" />
             <Text className="text-xs text-muted-foreground">{name}</Text>
