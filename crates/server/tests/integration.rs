@@ -21,6 +21,7 @@ use mission_control_server::agents::{
 };
 use mission_control_server::config::{load_server_config, rotate_server_token};
 use mission_control_server::fleet::Fleet;
+use mission_control_server::host::verify_running_server_identity;
 use mission_control_server::server::{start_server, ServerOptions};
 
 type CallbackPair = (
@@ -630,6 +631,22 @@ async fn pairs_nodes_relays_rigs_and_runs_agents_across_the_fleet() {
         .await
         .unwrap();
     assert_eq!(rotated_ok.status(), StatusCode::OK);
+
+    // 9. Challenge-response server verification succeeds only with matching server token.
+    assert!(verify_running_server_identity(started.port, &rotated.token).await);
+    assert!(!verify_running_server_identity(started.port, "wrong-token").await);
+    let rogue_app = axum::Router::new().route(
+        "/health",
+        axum::routing::get(|| async {
+            axum::Json(json!({ "ok": true, "version": "0.1.0", "role": "server" }))
+        }),
+    );
+    let rogue_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let rogue_port = rogue_listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let _ = axum::serve(rogue_listener, rogue_app).await;
+    });
+    assert!(!verify_running_server_identity(rogue_port, &rotated.token).await);
 
     agents.dispose().await;
     started.close().await;

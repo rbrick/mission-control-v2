@@ -1,15 +1,16 @@
 // No console window behind the app on Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use mission_control_node::discovery::build_connect_urls;
 use mission_control_server::config::{default_server_dir, load_server_config};
-use mission_control_server::host::{host, HostOptions, HostedServer, DEFAULT_PORT};
+use mission_control_server::host::{
+    host, verify_running_server_identity, HostOptions, HostedServer, DEFAULT_PORT,
+};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, RunEvent, State, Url};
 use tauri_runtime::ResizeDirection;
@@ -57,8 +58,32 @@ impl Desktop {
         if let Ok(json) = serde_json::to_string_pretty(&connection) {
             if let Some(dir) = self.settings_path.parent() {
                 let _ = std::fs::create_dir_all(dir);
+                let nanos = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                let temp_path = dir.join(format!(
+                    ".connection.{}.{}.tmp",
+                    std::process::id(),
+                    nanos
+                ));
+                let mut opts = std::fs::OpenOptions::new();
+                opts.write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    opts.mode(0o600);
+                }
+                let wrote = opts.open(&temp_path).and_then(|mut file| {
+                    file.write_all(json.as_bytes())?;
+                    file.flush()
+                });
+                if wrote.is_ok() {
+                    let _ = std::fs::rename(&temp_path, &self.settings_path);
+                } else {
+                    let _ = std::fs::remove_file(&temp_path);
+                }
             }
-            let _ = std::fs::write(&self.settings_path, json);
         }
         *self.connection.lock().unwrap() = connection;
     }
@@ -73,22 +98,6 @@ fn navigate(app: &AppHandle, url: &str) -> Result<(), String> {
     let url = Url::parse(url).map_err(|e| format!("That isn't a link: {e}"))?;
     let window = app.get_webview_window("main").ok_or("The window is gone.")?;
     window.navigate(url).map_err(|e| e.to_string())
-}
-
-/// Whether a Mission Control server already answers on this port (e.g. one installed as a service).
-fn server_already_running(port: u16) -> bool {
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(800)) else {
-        return false;
-    };
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-    let request = format!("GET /health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
-    if stream.write_all(request.as_bytes()).is_err() {
-        return false;
-    }
-    let mut body = String::new();
-    let _ = stream.read_to_string(&mut body);
-    body.contains("\"role\":\"server\"")
 }
 
 /// Release builds embed the web app in the server; dev builds serve the last `pnpm run build:web`.
@@ -128,11 +137,15 @@ async fn start_hosting(app: AppHandle) {
                     *hosted = Some(server);
                     Ok(url)
                 }
-                // A server this computer already runs (as a service) is just as good.
-                Err(_) if server_already_running(DEFAULT_PORT) => load_server_config(&base_dir)
-                    .await
-                    .map(|config| build_connect_urls(DEFAULT_PORT, "127.0.0.1", &config.token).local_url),
-                Err(err) => Err(format!("Couldn't start Mission Control on port {DEFAULT_PORT}: {err}")),
+                // Verify via HMAC challenge-response that a local process holding the port owns our server token.
+                Err(err) => match load_server_config(&base_dir).await {
+                    Ok(config) if verify_running_server_identity(DEFAULT_PORT, &config.token).await => {
+                        Ok(build_connect_urls(DEFAULT_PORT, "127.0.0.1", &config.token).local_url)
+                    }
+                    _ => Err(format!(
+                        "Couldn't start Mission Control on port {DEFAULT_PORT}: {err}"
+                    )),
+                },
             }
         }
     };

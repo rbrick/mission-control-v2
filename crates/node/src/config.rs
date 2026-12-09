@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use base64::Engine;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tokio::fs;
 use uuid::Uuid;
@@ -79,6 +80,64 @@ pub fn is_valid_bearer_token(expected: &str, authorization_or_token: Option<&str
         return false;
     }
     expected_bytes.ct_eq(candidate_bytes).into()
+}
+
+pub fn is_valid_challenge_nonce(nonce: &str) -> bool {
+    (16..=128).contains(&nonce.len())
+        && nonce
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    const BLOCK_SIZE: usize = 64;
+    let mut key_block = [0u8; BLOCK_SIZE];
+    if key.len() > BLOCK_SIZE {
+        let hashed = Sha256::digest(key);
+        key_block[..32].copy_from_slice(&hashed);
+    } else {
+        key_block[..key.len()].copy_from_slice(key);
+    }
+
+    let mut ipad = [0x36u8; BLOCK_SIZE];
+    let mut opad = [0x5cu8; BLOCK_SIZE];
+    for i in 0..BLOCK_SIZE {
+        ipad[i] ^= key_block[i];
+        opad[i] ^= key_block[i];
+    }
+
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(message);
+    let inner_digest = inner.finalize();
+
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_digest);
+    outer.finalize().into()
+}
+
+pub fn token_challenge_proof(token: &str, challenge: &str) -> String {
+    let msg = format!("mission-control-health-v1:{challenge}");
+    let mac = hmac_sha256(token.as_bytes(), msg.as_bytes());
+    let mut out = String::with_capacity(64);
+    for byte in mac {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+pub fn verify_token_challenge_proof(token: &str, challenge: &str, proof: &str) -> bool {
+    if token.is_empty() || !is_valid_challenge_nonce(challenge) {
+        return false;
+    }
+    let normalized = proof.trim().to_ascii_lowercase();
+    if normalized.len() != 64 {
+        return false;
+    }
+    let expected = token_challenge_proof(token, challenge);
+    expected.as_bytes().ct_eq(normalized.as_bytes()).into()
 }
 
 async fn atomic_write_json(target_path: &Path, config: &NodeServerConfig) -> std::io::Result<()> {
@@ -433,5 +492,24 @@ mod tests {
             *profile_id = "--malicious".into();
         }
         assert!(validate_remote_observatory_patch(&current, &bad_profile, &detected).is_err());
+    }
+
+    #[test]
+    fn hmac_sha256_challenge_proof_matches_rfc2104_and_verifies() {
+        let mac = hmac_sha256(b"key", b"The quick brown fox jumps over the lazy dog");
+        let hex: String = mac.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(
+            hex,
+            "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"
+        );
+
+        let token = generate_node_token();
+        let nonce = "challenge_nonce_123456";
+        let proof = token_challenge_proof(&token, nonce);
+        assert!(verify_token_challenge_proof(&token, nonce, &proof));
+        assert!(verify_token_challenge_proof(&token, nonce, &proof.to_ascii_uppercase()));
+        assert!(!verify_token_challenge_proof("wrong-token", nonce, &proof));
+        assert!(!verify_token_challenge_proof(&token, "other_nonce_123456", &proof));
+        assert!(!verify_token_challenge_proof(&token, "short", &proof));
     }
 }

@@ -20,7 +20,9 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
-use mission_control_node::config::is_valid_bearer_token;
+use mission_control_node::config::{
+    is_valid_bearer_token, is_valid_challenge_nonce, token_challenge_proof,
+};
 use mission_control_node::http::{
     cors_middleware_with_policy, json_error, json_ok, parse_json_body,
     parse_json_value_or_empty, CorsPolicy, WsTicketStore,
@@ -119,8 +121,18 @@ async fn require_auth_middleware(
     }
 }
 
-async fn health_handler() -> Response {
-    json_ok(json!({ "ok": true, "version": SERVER_VERSION, "role": "server" }))
+async fn health_handler(
+    State(state): State<AppState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let mut payload = json!({ "ok": true, "version": SERVER_VERSION, "role": "server" });
+    if let Some(challenge) = params.get("challenge").map(String::as_str) {
+        if is_valid_challenge_nonce(challenge) {
+            let token = state.fleet.token().await;
+            payload["challengeProof"] = json!(token_challenge_proof(&token, challenge));
+        }
+    }
+    json_ok(payload)
 }
 
 async fn nodes_handler(State(state): State<AppState>) -> Response {

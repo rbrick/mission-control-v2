@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use mission_control_node::config::generate_node_token;
+use mission_control_node::config::{generate_node_token, verify_token_challenge_proof};
 use mission_control_node::discovery::{build_connect_urls, ConnectUrls};
 
 use crate::agents::{AgentService, GetServerUrlFn, GetTokenFn};
@@ -53,6 +53,41 @@ pub fn agent_service(
         Box::pin(async move { Ok(token) })
     });
     AgentService::new(base_dir, get_server_url, get_token)
+}
+
+/// Verifies a running local server owns `expected_token` via an HMAC challenge-response on `/health`.
+pub async fn verify_running_server_identity(port: u16, expected_token: &str) -> bool {
+    if expected_token.trim().is_empty() {
+        return false;
+    }
+    let Ok(client) = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_millis(1500))
+        .build()
+    else {
+        return false;
+    };
+    let nonce = generate_node_token();
+    let Ok(resp) = client
+        .get(format!("http://127.0.0.1:{port}/health"))
+        .query(&[("challenge", nonce.as_str())])
+        .send()
+        .await
+    else {
+        return false;
+    };
+    if !resp.status().is_success() {
+        return false;
+    }
+    let Ok(body) = resp.json::<serde_json::Value>().await else {
+        return false;
+    };
+    body.get("ok").and_then(|v| v.as_bool()) == Some(true)
+        && body.get("role").and_then(|v| v.as_str()) == Some("server")
+        && body
+            .get("challengeProof")
+            .and_then(|v| v.as_str())
+            .is_some_and(|proof| verify_token_challenge_proof(expected_token, &nonce, proof))
 }
 
 pub async fn host(opts: HostOptions) -> Result<HostedServer, String> {
