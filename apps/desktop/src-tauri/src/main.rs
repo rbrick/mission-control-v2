@@ -188,9 +188,180 @@ fn open_app(app: AppHandle, desktop: State<'_, Desktop>) -> Result<(), String> {
     navigate(&app, &url)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct WindowControlsLayout {
+    left: Vec<&'static str>,
+    right: Vec<&'static str>,
+}
+
+fn default_window_controls() -> WindowControlsLayout {
+    if cfg!(target_os = "macos") {
+        WindowControlsLayout {
+            left: vec!["close", "minimize", "maximize"],
+            right: vec![],
+        }
+    } else {
+        WindowControlsLayout {
+            left: vec![],
+            right: vec!["minimize", "maximize", "close"],
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_gtk_button_layout(raw: &str) -> Option<WindowControlsLayout> {
+    let trimmed = raw.trim().trim_matches('\'').trim_matches('"');
+    let (left_raw, right_raw) = trimmed.split_once(':')?;
+    let parse_side = |side: &str| -> Vec<&'static str> {
+        side.split(',')
+            .filter_map(|token| match token.trim() {
+                "close" => Some("close"),
+                "minimize" => Some("minimize"),
+                "maximize" => Some("maximize"),
+                _ => None,
+            })
+            .collect()
+    };
+    let left = parse_side(left_raw);
+    let right = parse_side(right_raw);
+    if left.is_empty() && right.is_empty() {
+        return None;
+    }
+    Some(WindowControlsLayout { left, right })
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_kwinrc_button_layout(contents: &str) -> Option<WindowControlsLayout> {
+    let mut in_section = false;
+    let mut left_raw: Option<&str> = None;
+    let mut right_raw: Option<&str> = None;
+    for line in contents.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+            continue;
+        }
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_section = trimmed == "[org.kde.kdecoration2]";
+            continue;
+        }
+        if !in_section {
+            continue;
+        }
+        if let Some((key, value)) = trimmed.split_once('=') {
+            match key.trim() {
+                "ButtonsOnLeft" => left_raw = Some(value.trim()),
+                "ButtonsOnRight" => right_raw = Some(value.trim()),
+                _ => {}
+            }
+        }
+    }
+    if left_raw.is_none() && right_raw.is_none() {
+        return None;
+    }
+    let parse_kde = |codes: &str| -> Vec<&'static str> {
+        codes
+            .chars()
+            .filter_map(|ch| match ch {
+                'X' => Some("close"),
+                'I' => Some("minimize"),
+                'A' => Some("maximize"),
+                _ => None,
+            })
+            .collect()
+    };
+    let left = left_raw.map(parse_kde).unwrap_or_default();
+    let right = match right_raw {
+        Some(raw) => parse_kde(raw),
+        // KWin defaults ButtonsOnRight to "HIAX" when omitted; drop any already moved to the left.
+        None => ["minimize", "maximize", "close"]
+            .into_iter()
+            .filter(|btn| !left.contains(btn))
+            .collect::<Vec<&'static str>>(),
+    };
+    if left.is_empty() && right.is_empty() {
+        return None;
+    }
+    Some(WindowControlsLayout { left, right })
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_gtk_settings_ini(contents: &str) -> Option<WindowControlsLayout> {
+    for line in contents.lines() {
+        let trimmed = line.trim();
+        if let Some((key, value)) = trimmed.split_once('=') {
+            if key.trim() == "gtk-decoration-layout" {
+                return parse_gtk_button_layout(value);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn detect_window_controls() -> WindowControlsLayout {
+    let config_dir = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
+
+    let is_kde = std::env::var("XDG_CURRENT_DESKTOP")
+        .map(|d| d.to_ascii_lowercase().contains("kde"))
+        .unwrap_or(false);
+
+    if let Some(dir) = &config_dir {
+        if is_kde {
+            if let Ok(raw) = std::fs::read_to_string(dir.join("kwinrc")) {
+                if let Some(layout) = parse_kwinrc_button_layout(&raw) {
+                    return layout;
+                }
+            }
+        }
+        for rel in ["gtk-4.0/settings.ini", "gtk-3.0/settings.ini"] {
+            if let Ok(raw) = std::fs::read_to_string(dir.join(rel)) {
+                if let Some(layout) = parse_gtk_settings_ini(&raw) {
+                    return layout;
+                }
+            }
+        }
+        if !is_kde {
+            if let Ok(raw) = std::fs::read_to_string(dir.join("kwinrc")) {
+                if let Some(layout) = parse_kwinrc_button_layout(&raw) {
+                    return layout;
+                }
+            }
+        }
+    }
+
+    if let Ok(output) = std::process::Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.wm.preferences", "button-layout"])
+        .output()
+    {
+        if output.status.success() {
+            if let Ok(raw) = String::from_utf8(output.stdout) {
+                if let Some(layout) = parse_gtk_button_layout(&raw) {
+                    return layout;
+                }
+            }
+        }
+    }
+
+    default_window_controls()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn detect_window_controls() -> WindowControlsLayout {
+    default_window_controls()
+}
+
 fn window_chrome() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    let controls_json =
+        serde_json::to_string(&detect_window_controls()).unwrap_or_else(|_| r#"{"left":[],"right":["minimize","maximize","close"]}"#.to_string());
     tauri::plugin::Builder::new("window-chrome")
-        .js_init_script(include_str!("window-chrome.js").replace("__TELESCOPE_MARK__", include_str!("../../app-icon.svg").trim()))
+        .js_init_script(
+            include_str!("window-chrome.js")
+                .replace("__TELESCOPE_MARK__", include_str!("../../app-icon.svg").trim())
+                .replace("__WINDOW_CONTROLS__", &controls_json),
+        )
         .on_navigation(|webview, url| {
             // The desktop can open a remote server. Keep its IPC permissions unchanged
             // and intercept only these fixed window actions, without loading the URL.
@@ -265,4 +436,51 @@ fn main() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_kde_kwinrc_left_buttons() {
+        let ini = "[org.kde.kdecoration2]\nButtonsOnLeft=XIA\nButtonsOnRight=\n";
+        assert_eq!(
+            parse_kwinrc_button_layout(ini),
+            Some(WindowControlsLayout {
+                left: vec!["close", "minimize", "maximize"],
+                right: vec![],
+            })
+        );
+    }
+
+    #[test]
+    fn parses_kde_kwinrc_with_omitted_right() {
+        let ini = "[org.kde.kdecoration2]\nButtonsOnLeft=XIA\n";
+        assert_eq!(
+            parse_kwinrc_button_layout(ini),
+            Some(WindowControlsLayout {
+                left: vec!["close", "minimize", "maximize"],
+                right: vec![],
+            })
+        );
+    }
+
+    #[test]
+    fn parses_gtk_and_gsettings_layouts() {
+        assert_eq!(
+            parse_gtk_button_layout("'close,minimize,maximize:'"),
+            Some(WindowControlsLayout {
+                left: vec!["close", "minimize", "maximize"],
+                right: vec![],
+            })
+        );
+        assert_eq!(
+            parse_gtk_settings_ini("[Settings]\ngtk-decoration-layout=close:minimize,maximize\n"),
+            Some(WindowControlsLayout {
+                left: vec!["close"],
+                right: vec!["minimize", "maximize"],
+            })
+        );
+    }
 }

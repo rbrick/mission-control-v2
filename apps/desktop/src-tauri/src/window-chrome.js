@@ -1,11 +1,31 @@
 (() => {
   const action = (name) => window.location.assign(`https://mission-control-window.invalid/${name}`);
+  const CONTROLS = __WINDOW_CONTROLS__;
+
+  const BUTTON_HTML = {
+    minimize: `<button data-action="minimize" aria-label="Minimize" title="Minimize">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg>
+        </button>`,
+    maximize: `<button data-action="maximize" aria-label="Maximize or restore" title="Maximize or restore">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx=".5"/></svg>
+        </button>`,
+    close: `<button data-action="close" aria-label="Close" title="Close">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8"/></svg>
+        </button>`,
+    connection: `<button data-action="connection" aria-label="Connection and phone links" title="Connection and phone links">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 10 4-4m-3-1 2-2a3 3 0 0 1 4 4l-2 2m-2 2-2 2a3 3 0 0 1-4-4l2-2"/></svg>
+        </button>`,
+  };
 
   function mount() {
     const layout = document.createElement("style");
     layout.textContent =
       "html body { box-sizing: border-box; border: 1px solid #27272a; border-top: 36px solid transparent; }";
     document.head.append(layout);
+
+    const leftControls = (CONTROLS.left || []).map((name) => BUTTON_HTML[name] || "").join("");
+    const rightControls = (CONTROLS.right || []).map((name) => BUTTON_HTML[name] || "").join("");
+    const controlsOnLeft = (CONTROLS.left || []).length > 0 && (CONTROLS.right || []).length === 0;
 
     const chrome = document.createElement("div");
     chrome.style.cssText = "position:fixed;top:0;left:0;right:0;height:0;z-index:2147483647;pointer-events:none";
@@ -37,19 +57,9 @@
         .nw, .se { cursor: nwse-resize; }
       </style>
       <header aria-label="Mission Control window">
+        ${leftControls}
         <div class="drag"><span class="logo" aria-hidden="true">__TELESCOPE_MARK__</span>Mission Control</div>
-        <button data-action="connection" aria-label="Connection and phone links" title="Connection and phone links">
-          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 10 4-4m-3-1 2-2a3 3 0 0 1 4 4l-2 2m-2 2-2 2a3 3 0 0 1-4-4l2-2"/></svg>
-        </button>
-        <button data-action="minimize" aria-label="Minimize" title="Minimize">
-          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg>
-        </button>
-        <button data-action="maximize" aria-label="Maximize or restore" title="Maximize or restore">
-          <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx=".5"/></svg>
-        </button>
-        <button data-action="close" aria-label="Close" title="Close">
-          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8"/></svg>
-        </button>
+        ${controlsOnLeft ? BUTTON_HTML.connection : BUTTON_HTML.connection + rightControls}
       </header>`;
     shadow.querySelector(".drag").addEventListener("mousedown", (event) => {
       if (event.button !== 0) return;
