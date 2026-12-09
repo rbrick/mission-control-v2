@@ -1,117 +1,182 @@
-# Mission Control v2
+<div align="center">
 
-Rust observatory control (a thin rig node per rig PC plus a Mission Control server that serves the web UI, runs agents and reaches every rig) and a universal React Native frontend (Web, iOS, and Android) supporting **NINA**, **ASCOM Alpaca**, and **INDI**, live H.264 pier camera streaming, deep-sky target planning, and local-machine AI agent login + MCP tool access.
+<img src="apps/app/assets/telescope.png" alt="Mission Control" width="72" height="72" />
 
-## Architecture
+# Mission Control
 
-Mission Control has two servers and one app:
+### Your entire observatory, from anywhere.
 
-- **Rig node** (`crates/node`, `mission-control-node`, port `3790`) — runs on each rig PC. It's a thin layer between that PC's observatory software (**NINA Advanced API v2**, **ASCOM Alpaca REST v1**, **INDI XML-over-TCP**) and the network: zero-config discovery, rig status and control, deep-sky catalog & night planner, the RTSP/RTP H.264 pier camera stream, and per-rig MCP tools. It has no web UI.
-- **Mission Control server** (`crates/server`, `mission-control-server`, port `3780`) — runs on your desktop or homelab. It owns auth, pairs with your rig nodes and relays the app's requests to them, runs agent CLIs (Claude, Codex, OpenCode, Gemini) with fleet-wide MCP tools, and serves the embedded web UI.
-- **App** (`apps/app`, `@mission-control/app`) — Expo / React Native for **Web, iOS, and Android** (Tailwind CSS v4 via Uniwind, shadcn/ui components). Every client connects to the Mission Control server only. It opens on the fleet (every rig on every paired rig PC); each rig has its own page, and the assistant opens beside whatever you're looking at.
-- **Desktop app** (`apps/desktop`, Tauri) — Windows, macOS and Linux. It either runs the Mission Control server in-process ("Run it here") and shows its web UI, or opens a server running elsewhere. The Connection menu switches between the two and shows the links other devices use.
-- **`packages/protocol`** (`@mission-control/protocol`) — shared TypeScript/Effect Schemas, fMP4 muxer, camera WebSocket helper, and the typed server and rig clients.
+**Control every telescope, monitor live guiding and sub-frames, stream your pier camera, and plan tonight's targets with your favorite AI assistant — all from one fast, modern app on desktop, web, and mobile.**
 
-Setup is two steps: open the desktop app and choose **Run it here** (or run `mission-control-server` and open the link it prints), then choose **Pair a rig PC** and paste the link from `mission-control-node pair` on each rig PC (or run `mission-control-server add-node <link>`).
+[![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Web%20%7C%20Mobile-18181b?style=flat-square)](https://github.com/rcw-io/mission-control/releases/latest)
+[![Observatory Stack](https://img.shields.io/badge/Works%20With-NINA%20%7C%20ASCOM%20Alpaca%20%7C%20INDI-10b981?style=flat-square)](#supported-observatory-software)
+[![AI Harnesses](https://img.shields.io/badge/AI%20Assistant-Claude%20%7C%20Codex%20%7C%20Antigravity-8b5cf6?style=flat-square)](#ai-observatory-assistant)
 
-## Install
+<br />
 
-### GitHub Releases (recommended, no build tools)
+<img src="docs/screenshot-fleet-chat.png" alt="Mission Control fleet overview with live telescopes and AI observatory assistant" width="100%" />
 
-GitHub Actions builds and publishes every push to `main` and `v*` tag to [GitHub Releases](https://github.com/rbrick/mission-control-v2/releases/latest):
+*Monitor your entire telescope array across NINA, ASCOM Alpaca, and INDI — with a built-in AI assistant ready to check status, inspect guiding, and plan your next target.*
 
-- **Desktop app:** `mission-control-desktop-windows-x64-setup.exe`, `mission-control-desktop-macos-arm64.dmg`, `mission-control-desktop-linux-x64.{AppImage,deb}`. Builds are unsigned: on macOS right-click → **Open** the first time; on Windows choose **More info → Run anyway**.
-- **Mission Control server:** `mission-control-server-{windows-x64.zip,linux-x64.tar.gz,linux-arm64.tar.gz,macos-arm64.tar.gz}` (or the bare executables). Extract and run `start-server.cmd` / `./start-server.sh`; it prints a one-click `#token=` link for this computer, your LAN and Tailscale.
-- **Rig node on Windows:** download `mission-control-node-windows-x64.exe` and double-click it. It installs itself to `%LOCALAPPDATA%\Programs\Mission Control Node`, finds your rigs, starts at sign-in with a tray icon and opens the pairing page. The tray icon turns green once your Mission Control server is in touch; its menu copies the pairing link, rescans for rigs and toggles start at sign-in. Remove it from **Settings → Apps**. `mission-control-node-windows-x64.msi` does the same install for scripted deployment.
-- **Rig node, archives:** `mission-control-node-{windows-x64.zip,linux-x64.tar.gz,linux-arm64.tar.gz,macos-arm64.tar.gz}` — extract and run `start-node.cmd` / `./start-node.sh`.
-- **Android app:** `mission-control-android-arm64.apk` — sideload it, then paste your server's link into the connect screen. (iOS builds aren't published yet.)
+</div>
 
-### Updating
+---
 
-Both binaries update themselves from the latest release, verifying the download against `SHA256SUMS.txt` before swapping the executable:
+## Why Astrophotographers Choose Mission Control
 
-```bash
-mission-control-node update --check     # report only
-mission-control-node update             # install, then restart the node
-mission-control-server update           # same for the server
-```
+Remote desktop was never meant for 2:00 AM under clear skies. **Mission Control** replaces clunky VNC/RDP sessions with a purpose-built observatory cockpit designed for both backyard imagers and multi-pier remote setups.
 
-While this repository is private, set `GH_TOKEN` (or `GITHUB_TOKEN`, or pass `--token`) to a token that can read it.
+- **One-Tap Rig Control** — Connect every device with **Connect All** or toggle your mount, cooled camera, filter wheel, focuser, rotator, and guider individually from your desk or your phone.
+- **Multi-Telescope Fleet View** — Monitor all of your imaging rigs at a glance: active target, filter, exposure progress, sensor temperature, altitude, and safety status in one unified dashboard.
+- **Built-In AI Observatory Assistant** — Press `⌘K` / `Ctrl+K` to ask about guiding RMS, check focus trends, browse tonight's best deep-sky targets as interactive sky-preview cards, or drag and rotate your exact camera field of view over DSS2 imagery.
+- **Zero-Config Discovery** — Automatically detects running **NINA**, **ASCOM Alpaca**, and **INDI** setups on your rig PCs so you spend your clear nights imaging, not editing config files.
+- **Live H.264 Pier Camera** — Watch your mount slew and verify cable clearance in real time over low-latency WebSocket video.
+- **Private & Self-Hosted** — Runs entirely on your own hardware over LAN or Tailscale. No cloud lock-in, no monthly relay fees, and your rig credentials never leave your hub.
 
-### Rig node background service installer
+<div align="center">
+  <img src="docs/screenshot-app.png" alt="Mission Control live telescope equipment control and docked AI assistant" width="92%" />
+  <br />
+  <em>Drill into any telescope for one-tap equipment switches, live sub-frames, and a docked AI assistant alongside your controls.</em>
+</div>
 
-For headless rig PCs (Linux, Raspberry Pi, or Windows without the tray). Installs `mission-control-node` to your user bin directory (`%LOCALAPPDATA%\mission-control-node\bin` on Windows or `~/.local/bin` on Linux/macOS), registers a hidden auto-start service on port `3790`, runs auto-detection (`setup`), and prints the links that pair it with your Mission Control server:
+---
+
+## Up and Running in Two Minutes
+
+Mission Control is built from two lightweight pieces: the **App & Hub** (on your computer) and a tiny **Telescope Node** (on each rig PC).
+
+### Step 1 — Start Mission Control on your computer
+
+Download the latest release from **[GitHub Releases](https://github.com/rcw-io/mission-control/releases/latest)**:
+
+| Platform | Download |
+| --- | --- |
+| **Windows** | `mission-control-desktop-windows-x64-setup.exe` |
+| **macOS (Apple Silicon)** | `mission-control-desktop-macos-arm64.dmg` |
+| **Linux** | `mission-control-desktop-linux-x64.AppImage` or `.deb` |
+| **Android** | `mission-control-android-arm64.apk` *(connects to your server link)* |
+| **Headless Server** | `mission-control-server-{windows,linux,macos}.{zip,tar.gz}` |
+
+Open the desktop app and choose **Run it here** — it starts your local Mission Control server automatically and gives you one-click links for your phone, tablet, LAN, or Tailscale.
+
+> **First-run note:** Release builds are currently unsigned. On macOS, right-click → **Open** the first time; on Windows, click **More info → Run anyway**.
+
+### Step 2 — Pair a Telescope
+
+On each telescope PC:
+
+- **Windows:** Download and double-click `mission-control-node-windows-x64.exe` (or `.msi` for scripted installs). It installs quietly to your user folder, auto-detects your observatory software, adds a system tray icon, and opens a local pairing page with your link.
+- **Linux / Raspberry Pi / macOS:** Run the one-line service installer below or extract `mission-control-node-*.tar.gz` and run `mission-control-node pair`.
+
+Back in Mission Control, click **+ Pair a Telescope**, paste the pairing link, and you're live. The Windows tray icon turns green as soon as your hub connects.
+
+---
+
+## Technical Architecture
+
+Mission Control separates your **user devices**, your **central control hub**, and each **telescope pier** so your observatory stays fast, secure, and resilient even over remote connections.
+
+<div align="center">
+  <a href="docs/architecture.excalidraw">
+    <img src="docs/architecture.png" alt="Mission Control Technical Architecture Diagram" width="100%" />
+  </a>
+  <br />
+  <sub>
+    Editable Excalidraw source: <a href="docs/architecture.excalidraw"><code>docs/architecture.excalidraw</code></a> (open in <a href="https://excalidraw.com">excalidraw.com</a> or the VS Code Excalidraw extension)
+  </sub>
+</div>
+
+### How the pieces fit together
+
+1. **Desktop, Web & Mobile App** — One fast interface across Windows, macOS, Linux, browsers, and phones. Your devices talk **only** to your Mission Control hub — rig credentials are never exposed to browsers or phones.
+2. **Mission Control Hub (`crates/server`)** — Runs right on your computer (or any dedicated machine on your network). It manages authentication, relays commands and live H.264 video to every paired telescope, exposes a fleet-wide **MCP server (`/mcp`)**, and streams replies from your local AI assistant.
+3. **Telescope Node (`crates/node`)** — A featherweight background service running next to each telescope. It auto-discovers NINA, ASCOM Alpaca, and INDI, powers the deep-sky catalog and night planner, remuxes your RTSP pier camera into low-latency H.264 video, and stays out of your imaging software's way.
+
+---
+
+## Supported Observatory Software
+
+| Software | Connection | Capabilities |
+| --- | --- | --- |
+| **NINA** | Advanced API v2 | Auto-detect & launch, profiles, manual device control, sequences, PHD2 guiding, live frame history |
+| **ASCOM Alpaca** | Alpaca REST API v1 | Auto-discovery, device mapping, telemetry, manual controls |
+| **INDI** | INDI over TCP | Auto-discovery, streaming device discovery, telemetry, manual controls |
+
+---
+
+## AI Observatory Assistant
+
+Mission Control brings agentic control directly into your imaging workflow without locking you into a single vendor or asking for cloud API keys.
+
+- **Bring Your Existing AI Harness** — Supports **Claude Code**, **Codex**, and **Antigravity** using the official local CLIs and OAuth logins already on your machine.
+- **Direct Harness & Model Picker** — Switch harnesses or pick specific model versions right from the composer while keeping your conversation intact.
+- **Fleet-Wide MCP Tools** — Every prompt connects to your server's `/mcp` endpoint with `mc_fleet_rigs` and per-rig `mc_observatory_*` tools so the assistant can inspect live telemetry, check guiding, slew, or load sequences.
+- **Rich Visual Replies** — Target recommendations render as interactive **sky-preview cards** (*Frame*, *Slew*, *Image this*), and framing requests open a **draggable, rotatable FOV overlay** on real DSS2 sky imagery.
+
+---
+
+## Headless Installers, Updates & Development
+
+<details>
+<summary><strong>Headless Rig Node Service Installer (Windows, Linux, Raspberry Pi, macOS)</strong></summary>
+
+For headless mini PCs or Raspberry Pi piers, the service installer sets up `mission-control-node`, registers auto-start on boot, runs auto-detection, and prints your pairing link:
 
 - **Windows (PowerShell):**
   ```powershell
   powershell -ExecutionPolicy Bypass -File .\scripts\install-node.ps1
-  # Remove later:
+  # Uninstall later:
   powershell -ExecutionPolicy Bypass -File .\scripts\install-node.ps1 -Uninstall
   ```
 - **Linux / Raspberry Pi / macOS:**
   ```bash
   ./scripts/install-node.sh
-  # Remove later:
+  # Uninstall later:
   ./scripts/install-node.sh --uninstall
   ```
 
-Both installers automatically prefer an adjacent binary or GitHub release asset before falling back to a source build (`-FromSource` / `--from-source`).
+</details>
 
-## Auto-Detection & Pairing
+<details>
+<summary><strong>Self-Updating Binaries (SHA-256 Verified)</strong></summary>
 
-- **Zero-config discovery:** On first start (`serve` with no configured rigs unless `--no-auto-detect` is passed) or via `mission-control-node setup`, the node scans for:
-  - Running NINA Advanced API v2 instances (`1888–1891` + configured ports in `%LOCALAPPDATA%\NINA\NINA.exe_Url_*\user.config`),
-  - Installed `NINA.exe`, `.profile` files (ordered most-recently-used), and whether the **Advanced API** plugin is installed in `%LOCALAPPDATA%\NINA\Plugins`,
-  - ASCOM Alpaca servers (UDP broadcast on port `32227` + localhost `11111`/`32323`),
-  - Local INDI TCP servers (`7624`).
-- **Connecting:** `mission-control-server serve` and `mission-control-server pair` print `#token=` links for localhost, LAN, and Tailscale (`serve --open` opens one). Opening or pasting a link connects and strips the token from the URL bar.
-- **Pairing rig PCs:** on Windows the tray's **Pair with Mission Control…** opens a pairing page on the rig PC (`http://127.0.0.1:3790/pair`, reachable only from that PC) with the link to copy; anywhere, `mission-control-node pair` prints it. Paste it under **Pair rig PC** in the app, or run `mission-control-server add-node <link>`. The server keeps each node's token; clients never see it.
+Both the server and rig node can update themselves directly from GitHub Releases, verifying downloads against `SHA256SUMS.txt` before swapping the executable:
 
-## Development Quickstart
+```bash
+mission-control-node update --check     # Check for updates without installing
+mission-control-node update             # Download, verify, and restart the node
+mission-control-server update           # Same for the Mission Control server
+```
+
+*While the repository is private, pass `--token` or set `GH_TOKEN` / `GITHUB_TOKEN`.*
+
+</details>
+
+<details>
+<summary><strong>Building & Developing From Source</strong></summary>
 
 ```bash
 pnpm install
 ```
 
-### Build & Run Locally
-
-```bash
-pnpm run test:rust      # Rust unit + integration tests for both crates
-pnpm run dev:node       # Build and run the rig node from source
-pnpm run dev:server     # Build and run the server, serving apps/app/dist
-pnpm run dev:web        # Expo Web dev server
-pnpm run dev:app        # Expo Go / Dev Client (iOS & Android)
-pnpm run dev:desktop    # Tauri desktop app (Linux needs the WebKitGTK 4.1 dev packages)
-pnpm run build          # Rig node + server with the embedded web UI
-pnpm run package:node   # Package the rig node bundle in dist-release/
-pnpm run package:server # Package the server bundle (exports the web UI first)
-```
+| Command | Description |
+| --- | --- |
+| `pnpm run dev:node` | Build and run the Rust rig node from source |
+| `pnpm run dev:server` | Build and run the Mission Control server serving `apps/app/dist` |
+| `pnpm run dev:web` | Start the web dev server |
+| `pnpm run dev:app` | Start the mobile dev client (iOS & Android) |
+| `pnpm run dev:desktop` | Launch the desktop app |
+| `pnpm run build` | Build release binaries for both rig node and server (with embedded web UI) |
+| `pnpm run package:node` / `package:server` | Package release archives in `dist-release/` |
+| `pnpm run typecheck` | Type-check all TypeScript packages |
+| `pnpm run test` / `pnpm run test:rust` | Run JS/TS and Rust unit + integration test suites |
 
 On Windows hosts without a native MSVC linker, pass `--wsl` to package via WSL Ubuntu (`node scripts/package-node.mjs --package server --wsl`).
 
-### Verify & Test
+</details>
 
-```bash
-pnpm run typecheck
-pnpm run test
-pnpm run test:rust
-```
+---
 
-## Supported Observatory Providers
-
-| Provider | Transport | Capabilities |
-| --- | --- | --- |
-| **NINA** | Advanced API v2 HTTP (`host:1888`) | Auto-detect + launch, profiles, manual control, sequences, guiding, frame history |
-| **ASCOM Alpaca** | Alpaca REST API v1 (`http://host:port`) | UDP/port auto-discovery, device mapping, telemetry, manual controls |
-| **INDI** | INDI XML over TCP (`host:7624`) | Local port discovery, streaming device discovery, telemetry, manual controls |
-
-## Local Agent Login & MCP
-
-The Mission Control server inspects locally installed agent CLIs (`claude`, `codex`, `opencode`, `gemini`) passively on its host without storing external cloud credentials:
-
-- **Sign in** triggers the provider's official local login CLI (e.g. `claude auth login`, `codex login`, `opencode auth login`) and streams any browser OAuth URL to the UI.
-- **Observatory Assistant** prompts use `--mcp-config` pointing back at the server's `/mcp` with its Bearer token. The agent gets every node's `mc_observatory_*` tools plus `mc_fleet_rigs`; tools act on the rig open in the app unless the agent passes another `nodeId/rigId`.
-- **Replies stream** as the agent writes them, with a note when it is using an observatory tool; **Stop** ends the turn and the CLI.
-- **Target cards in chat:** `mc_observatory_targets` returns an `mc-targets` block that the app shows as sky-preview cards with Frame, Slew, and Image this.
-- **Conversations** continue across turns: Claude resumes its own session by id, and the other CLIs receive the earlier turns as a transcript.
-- **Framing in chat:** `mc_observatory_frame` returns an `mc-frame` block that the app renders as the rig's field of view over DSS2 imagery; dragging and rotating it, then **Use this framing**, sends the chosen center and angle back as the next message.
+<div align="center">
+  <sub>Licensed under <a href="LICENSE">LICENSE</a></sub>
+</div>
