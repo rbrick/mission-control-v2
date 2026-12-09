@@ -68,7 +68,7 @@ export function RigSetupCard({
         </Text>
         <Text className="text-sm text-muted-foreground">
           {notConfigured
-            ? "Mission Control looks on the rig PC for NINA, ASCOM Alpaca and INDI and sets up what it finds."
+            ? "Mission Control looks for NINA, ASCOM Alpaca and INDI on the connected computer."
             : status.control.state === "offline"
               ? status.control.detail
               : ""}

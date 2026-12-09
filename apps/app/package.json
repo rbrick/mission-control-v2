@@ -31,6 +31,7 @@
     "react": "catalog:",
     "react-dom": "catalog:",
     "react-native": "0.88.1",
+    "react-native-marked": "^8.3.4",
     "react-native-safe-area-context": "~5.11.1",
     "react-native-svg": "15.16.1",
     "react-native-web": "0.21.4",

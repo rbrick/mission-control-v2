@@ -11,8 +11,8 @@ use mission_control_node::discovery::build_connect_urls;
 use mission_control_server::config::{default_server_dir, load_server_config};
 use mission_control_server::host::{host, HostOptions, HostedServer, DEFAULT_PORT};
 use serde::{Deserialize, Serialize};
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Manager, RunEvent, State, Url};
+use tauri_runtime::ResizeDirection;
 
 /// What the app opens: the server it hosts itself, or one elsewhere.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -188,38 +188,43 @@ fn open_app(app: AppHandle, desktop: State<'_, Desktop>) -> Result<(), String> {
     navigate(&app, &url)
 }
 
-fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
-    let menu = Menu::default(app)?;
-    let connection = Submenu::with_items(
-        app,
-        "Connection",
-        true,
-        &[
-            &MenuItem::with_id(app, "connection", "Connection & phone links…", true, Some("CmdOrCtrl+Shift+L"))?,
-            &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(app, "reload", "Reload", true, Some("CmdOrCtrl+R"))?,
-        ],
-    )?;
-    menu.append(&connection)?;
-    Ok(menu)
+fn window_chrome() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri::plugin::Builder::new("window-chrome")
+        .js_init_script(include_str!("window-chrome.js").replace("__TELESCOPE_MARK__", include_str!("../../app-icon.svg").trim()))
+        .on_navigation(|webview, url| {
+            // The desktop can open a remote server. Keep its IPC permissions unchanged
+            // and intercept only these fixed window actions, without loading the URL.
+            if url.scheme() != "https" || url.host_str() != Some("mission-control-window.invalid") {
+                return true;
+            }
+            let window = webview.window();
+            let _ = match url.path() {
+                "/drag" => window.start_dragging(),
+                "/minimize" => window.minimize(),
+                "/maximize" if window.is_maximized().unwrap_or(false) => window.unmaximize(),
+                "/maximize" => window.maximize(),
+                "/close" => window.close(),
+                "/connection" => webview.navigate(launcher_url()),
+                "/reload" => webview.eval("location.reload()"),
+                "/resize-n" => window.start_resize_dragging(ResizeDirection::North),
+                "/resize-ne" => window.start_resize_dragging(ResizeDirection::NorthEast),
+                "/resize-e" => window.start_resize_dragging(ResizeDirection::East),
+                "/resize-se" => window.start_resize_dragging(ResizeDirection::SouthEast),
+                "/resize-s" => window.start_resize_dragging(ResizeDirection::South),
+                "/resize-sw" => window.start_resize_dragging(ResizeDirection::SouthWest),
+                "/resize-w" => window.start_resize_dragging(ResizeDirection::West),
+                "/resize-nw" => window.start_resize_dragging(ResizeDirection::NorthWest),
+                _ => Ok(()),
+            };
+            false
+        })
+        .build()
 }
 
 fn main() {
     tauri::Builder::default()
-        .menu(menu)
-        .on_menu_event(|app, event| match event.id().as_ref() {
-            "connection" => {
-                let _ = app
-                    .get_webview_window("main")
-                    .map(|window| window.navigate(launcher_url()));
-            }
-            "reload" => {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.eval("location.reload()");
-                }
-            }
-            _ => {}
-        })
+        .enable_macos_default_menu(false)
+        .plugin(window_chrome())
         .setup(|app| {
             let settings_path = app.path().app_config_dir()?.join("connection.json");
             let connection: Connection = std::fs::read_to_string(&settings_path)

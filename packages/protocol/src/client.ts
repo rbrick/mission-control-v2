@@ -123,7 +123,7 @@ export interface MissionControlClient {
   ) => Promise<ObservatoryCameraServerStatus>;
   readonly getConfig: (signal?: AbortSignal) => Promise<{ readonly observatory: ObservatorySettings }>;
   readonly patchConfig: (
-    patch: Partial<ObservatorySettings>,
+    patch: Partial<Omit<ObservatorySettings, "defaultRigId">> & { readonly defaultRigId?: string | null },
   ) => Promise<{ readonly observatory: ObservatorySettings }>;
   readonly cameraStreamUrl: (rigId?: string) => string;
 }
@@ -341,18 +341,28 @@ export interface ServerClient {
 
 export function createServerClient(options: MissionControlClientOptions): ServerClient {
   const { baseUrl, fetchImpl, buildUrl, requestJson } = createRequester(options);
+  const rigClients = new Map<string, MissionControlClient>();
   return {
     baseUrl,
     health: (signal) => requestJson("GET", "/health", { auth: false, signal }),
     listNodes: (signal) => requestJson("GET", "/api/nodes", { signal }),
     pairNode: (url, token) =>
       requestJson("POST", "/api/nodes", { body: token ? { url, token } : { url } }),
-    forgetNode: (nodeId) => requestJson("DELETE", `/api/nodes/${encodeURIComponent(nodeId)}`),
-    rig: (nodeId) =>
-      createMissionControlClient({
+    forgetNode: async (nodeId) => {
+      const result = await requestJson<{ readonly ok: boolean }>("DELETE", `/api/nodes/${encodeURIComponent(nodeId)}`);
+      if (result.ok) rigClients.delete(nodeId);
+      return result;
+    },
+    rig: (nodeId) => {
+      const cached = rigClients.get(nodeId);
+      if (cached) return cached;
+      const client = createMissionControlClient({
         ...options,
         baseUrl: `${baseUrl}/api/nodes/${encodeURIComponent(nodeId)}`,
-      }),
+      });
+      rigClients.set(nodeId, client);
+      return client;
+    },
     listAgentProviders: (signal) => requestJson("GET", "/api/agents/providers", { signal }),
     listAgentModels: (provider, signal) => requestJson("GET", `/api/agents/providers/${provider}/models`, { signal }),
     startAgentLogin: (provider) =>

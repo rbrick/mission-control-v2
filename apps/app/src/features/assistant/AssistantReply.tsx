@@ -3,7 +3,6 @@ import {
   fieldOfView,
   framingPrompt,
   parseFrameBlock,
-  splitChatSegments,
   type Framing,
 } from "@mission-control/protocol/framing";
 import {
@@ -15,6 +14,8 @@ import {
 import { Check } from "lucide-react-native";
 import * as React from "react";
 import { View } from "react-native";
+import { Renderer, useMarkdown } from "react-native-marked";
+import { useUniwind } from "uniwind";
 
 import { Button } from "../../components/ui/button";
 import { Text } from "../../components/ui/text";
@@ -142,37 +143,74 @@ function TargetsBlock({
   );
 }
 
-export function AssistantReply({
+// Markdown stays with react-native-marked. Only the reserved tool fences become app components.
+class AssistantMarkdownRenderer extends Renderer {
+  constructor(
+    private readonly streaming: boolean,
+    private readonly onUseText: (text: string) => void,
+  ) {
+    super();
+  }
+
+  override code(...args: Parameters<Renderer["code"]>) {
+    const [code, info = ""] = args;
+    const language = info.trim().split(/\s+/, 1)[0]?.toLowerCase();
+    if (language === FRAME_BLOCK_LANGUAGE || language === TARGETS_BLOCK_LANGUAGE) {
+      if (this.streaming) return null;
+      if (language === FRAME_BLOCK_LANGUAGE) {
+        const framing = parseFrameBlock(code);
+        return framing ? <FramingBlock initial={framing} onUse={this.onUseText} /> : null;
+      }
+      const data = parseTargetsBlock(code);
+      return data ? <TargetsBlock data={data} onUseText={this.onUseText} /> : null;
+    }
+    if (this.streaming && language && [FRAME_BLOCK_LANGUAGE, TARGETS_BLOCK_LANGUAGE].some((tag) => tag.startsWith(language))) {
+      return null;
+    }
+    return super.code(...args);
+  }
+
+  override link(...args: Parameters<Renderer["link"]>) {
+    return /^https?:\/\//i.test(args[1]) ? super.link(...args) : this.text(args[0], args[2]);
+  }
+
+  override image(...args: Parameters<Renderer["image"]>) {
+    return /^https?:\/\//i.test(args[0]) ? super.image(...args) : this.text(args[1] ?? "");
+  }
+
+  override linkImage(...args: Parameters<Renderer["linkImage"]>) {
+    return /^https?:\/\//i.test(args[0]) ? super.linkImage(...args) : this.image(args[1], args[2], args[3]);
+  }
+}
+
+const MARKDOWN_STYLES = {
+  text: { fontSize: 14, lineHeight: 21 },
+  li: { fontSize: 14, lineHeight: 21 },
+  h1: { fontSize: 19, lineHeight: 26 },
+  h2: { fontSize: 17, lineHeight: 24 },
+  h3: { fontSize: 15, lineHeight: 22 },
+};
+
+export const AssistantReply = React.memo(function AssistantReply({
   text,
   onUseText,
+  streaming = false,
 }: {
   readonly text: string;
   readonly onUseText: (text: string) => void;
+  readonly streaming?: boolean;
 }) {
+  const { theme } = useUniwind();
+  // Each parse starts the library's key counter over, so streamed text can reuse existing nodes.
+  const renderer = React.useMemo(() => new AssistantMarkdownRenderer(streaming, onUseText), [text, streaming, onUseText]);
+  const elements = useMarkdown(text, {
+    renderer,
+    colorScheme: theme === "light" ? "light" : "dark",
+    styles: MARKDOWN_STYLES,
+  });
   return (
     <View className="gap-1">
-      {splitChatSegments(text).map((segment, index) => {
-        if (segment.type === "text") {
-          return (
-            <Text key={index} className="text-sm leading-relaxed">
-              {segment.text}
-            </Text>
-          );
-        }
-        if (segment.language === FRAME_BLOCK_LANGUAGE) {
-          const framing = parseFrameBlock(segment.code);
-          if (framing) return <FramingBlock key={index} initial={framing} onUse={onUseText} />;
-        }
-        if (segment.language === TARGETS_BLOCK_LANGUAGE) {
-          const targets = parseTargetsBlock(segment.code);
-          if (targets) return <TargetsBlock key={index} data={targets} onUseText={onUseText} />;
-        }
-        return (
-          <View key={index} className="rounded-md bg-muted p-2">
-            <Text className="font-mono text-xs">{segment.code}</Text>
-          </View>
-        );
-      })}
+      {elements.map((element, index) => <React.Fragment key={index}>{element}</React.Fragment>)}
     </View>
   );
-}
+});

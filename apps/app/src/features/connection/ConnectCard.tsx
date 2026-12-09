@@ -81,7 +81,7 @@ export function ConnectCard() {
           </View>
           <CardDescription>
             Connect to your Mission Control server, on this computer, your desktop or your homelab. It runs
-            the agents and reaches every rig PC for you.
+            the agents and connects to your telescopes.
           </CardDescription>
         </CardHeader>
         <CardContent className="gap-4">

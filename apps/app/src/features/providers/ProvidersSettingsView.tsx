@@ -3,7 +3,7 @@ import type {
   ObservatoryProviderKind,
 } from "@mission-control/protocol/observatory";
 import type { RigConfig } from "@mission-control/protocol/settings";
-import { Pencil, Plus, Search, Server, Trash2 } from "lucide-react-native";
+import { Pencil, Plus, Search, Server } from "lucide-react-native";
 import * as React from "react";
 import { View } from "react-native";
 
@@ -17,10 +17,11 @@ import { Separator } from "../../components/ui/separator";
 import { Switch } from "../../components/ui/switch";
 import { Text } from "../../components/ui/text";
 import { useNode } from "../../state/nodeContext";
+import { DeleteTelescopeButton } from "./DeleteTelescopeButton";
 import { PierCameraSettingsCard } from "./PierCameraSettingsCard";
 import { RigEditForm } from "./RigEditForm";
 
-export function ProvidersSettingsView() {
+export function ProvidersSettingsView({ currentRigId }: { readonly currentRigId?: string } = {}) {
   const { client, config, refreshConfig, refreshStatus } = useNode();
 
   const [newProvider, setNewProvider] = React.useState<ObservatoryProviderKind>("nina");
@@ -201,27 +202,6 @@ export function ProvidersSettingsView() {
     }
   };
 
-  const handleRemoveRig = async (id: string) => {
-    setBusy(true);
-    setFeedback(null);
-    try {
-      const remaining = rigs.filter((r) => r.id !== id);
-      const nextDefault =
-        config?.defaultRigId === id ? remaining[0]?.id : config?.defaultRigId;
-      await client.patchConfig({
-        rigs: remaining,
-        ...(nextDefault ? { defaultRigId: nextDefault } : {}),
-      });
-      await refreshConfig();
-      await refreshStatus();
-      setFeedback({ ok: true, text: `Removed rig "${id}".` });
-    } catch (cause) {
-      setFeedback({ ok: false, text: cause instanceof Error ? cause.message : String(cause) });
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
     <View className="gap-4">
       {feedback ? (
@@ -343,14 +323,7 @@ export function ProvidersSettingsView() {
                 >
                   <Pencil size={14} color="#a1a1aa" />
                 </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  disabled={busy}
-                  onPress={() => void handleRemoveRig(rig.id)}
-                >
-                  <Trash2 size={15} color="#ef4444" />
-                </Button>
+                {currentRigId !== rig.id ? <DeleteTelescopeButton rig={rig} disabled={busy} /> : null}
               </View>
               ),
             )

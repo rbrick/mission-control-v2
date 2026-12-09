@@ -49,6 +49,8 @@ impl AgentExecutor for MockExecutor {
     async fn resolve_executable(&self, candidates: &[&str]) -> Option<String> {
         if candidates.contains(&"claude") {
             Some("/usr/local/bin/claude".to_string())
+        } else if candidates.contains(&"codex") {
+            Some("/usr/local/bin/codex".to_string())
         } else {
             None
         }
@@ -83,6 +85,17 @@ impl AgentExecutor for MockExecutor {
         if args.first() == Some(&"-p") {
             return AgentCommandResult {
                 stdout: json!({ "result": "M42 is currently at 48 deg altitude." }).to_string(),
+                stderr: String::new(),
+                exit_code: 0,
+            };
+        }
+        if args.first() == Some(&"exec") {
+            assert_eq!(args.get(1..3), Some(&["--skip-git-repo-check", "--cd"][..]));
+            let workspace = std::path::Path::new(args[3]);
+            assert!(workspace.ends_with("codex-workspace") && workspace.is_dir());
+            assert!(args.last().unwrap().contains("How high is M42?"));
+            return AgentCommandResult {
+                stdout: "M42 is currently at 48 deg altitude.".to_string(),
                 stderr: String::new(),
                 exit_code: 0,
             };
@@ -122,6 +135,7 @@ impl AgentExecutor for MockExecutor {
             json!({ "type": "system", "subtype": "init" }),
             json!({ "type": "stream_event", "event": { "type": "content_block_delta", "delta": { "type": "text_delta", "text": "Checking " } } }),
             json!({ "type": "stream_event", "event": { "type": "content_block_start", "content_block": { "type": "tool_use", "name": "mcp__mission-control__mc_observatory_status" } } }),
+            json!({ "type": "stream_event", "event": { "type": "content_block_delta", "delta": { "type": "input_json_delta", "partial_json": "{\"rigId\":\"test\"}" } } }),
             json!({ "type": "stream_event", "event": { "type": "content_block_delta", "delta": { "type": "text_delta", "text": "M42 is at 48 deg." } } }),
             json!({ "type": "result", "subtype": "success", "result": "M42 is at 48 deg.", "session_id": "sess-1" }),
         ];
@@ -398,6 +412,20 @@ async fn pairs_nodes_relays_rigs_and_runs_agents_across_the_fleet() {
         .await
         .unwrap();
     assert!(prompt_res["reply"].as_str().unwrap().contains("48 deg"));
+
+    let codex_prompt: Value = client
+        .post(format!("{}/api/agents/prompt", started.url))
+        .header("authorization", &auth_header)
+        .json(&json!({ "provider": "codex", "prompt": "How high is M42?" }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(codex_prompt["reply"], "M42 is currently at 48 deg altitude.");
 
     let stream_res = client
         .post(format!("{}/api/agents/prompt/stream", started.url))

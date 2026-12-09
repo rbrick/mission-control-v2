@@ -34,7 +34,7 @@ export function useFleetStatus(enabled: boolean): ReadonlyArray<FleetRig> {
     return nodes.flatMap((node): Array<Omit<FleetRig, "status" | "error"> & { unreachable: string | null }> => {
       const client = server.rig(node.id);
       if (node.rigs.length === 0) {
-        return [{ key: node.id, nodeId: node.id, rigId: undefined, name: "New rig PC", provider: undefined, client, unreachable: node.reachable ? null : node.error ?? "Not reachable" }];
+        return [{ key: node.id, nodeId: node.id, rigId: undefined, name: "New telescope connection", provider: undefined, client, unreachable: node.reachable ? null : node.error ?? "Not reachable" }];
       }
       return node.rigs.map((rig) => ({
         key: fleetRigKey(node.id, rig.id)!,

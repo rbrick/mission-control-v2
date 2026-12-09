@@ -21,6 +21,7 @@
       "package": "io.missioncontrol.app"
     },
     "web": {
+      "favicon": "./assets/telescope.png",
       "bundler": "metro",
       "output": "single"
     },

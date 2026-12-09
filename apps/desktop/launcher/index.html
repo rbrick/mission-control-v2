@@ -4,13 +4,14 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Mission Control</title>
+<link rel="icon" href="telescope.png" />
 <style>
   :root { color-scheme: dark; --bg: #09090b; --card: #111114; --border: #27272a; --text: #fafafa; --muted: #a1a1aa; --accent: #818cf8; --bad: #f87171; }
   * { box-sizing: border-box; }
   body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; display: grid; place-items: center; padding: 24px 16px; }
   main { width: 100%; max-width: 520px; display: grid; gap: 20px; }
   .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; }
-  .brand i { width: 24px; height: 24px; border-radius: 6px; background: var(--accent); display: inline-block; }
+  .brand img { width: 26px; height: 26px; }
   h1 { margin: 0; font-size: 24px; letter-spacing: -0.01em; }
   p { margin: 0; color: var(--muted); }
   .card { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 18px; display: grid; gap: 12px; }
@@ -30,7 +31,7 @@
 </head>
 <body>
 <main>
-  <div class="brand"><i></i>Mission Control</div>
+  <div class="brand"><img src="telescope.png" alt="" />Mission Control</div>
 
   <section id="starting" hidden>
     <h1>Starting Mission Control…</h1>
@@ -38,7 +39,7 @@
 
   <section id="hosting" class="card" hidden>
     <h2>This computer is running Mission Control</h2>
-    <p>Rig PCs pair with it, and your phone or another computer can open it with one of these links:</p>
+    <p>Pair your telescopes here. Open one of these links to connect from your phone or another computer.</p>
     <div id="links"></div>
     <button class="primary" id="open">Open Mission Control</button>
   </section>
@@ -46,11 +47,11 @@
   <div id="choose" style="display:grid;gap:20px">
     <div style="display:grid;gap:6px">
       <h1 id="title">Where does Mission Control run?</h1>
-      <p>Pick once; you can change it later from the Connection menu.</p>
+      <p>Change this anytime using the connection button in the title bar.</p>
     </div>
     <section class="card">
       <h2>On this computer</h2>
-      <p>Best when this is the computer that stays on. Your rig PCs, phone and AI assistant connect to it.</p>
+      <p>Best when this is the computer that stays on. Your telescopes, phone and AI assistant connect to it.</p>
       <button class="primary" id="host">Run it here</button>
     </section>
     <section class="card">

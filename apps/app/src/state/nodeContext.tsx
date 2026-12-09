@@ -77,7 +77,7 @@ async function verifyServer(connection: SavedServerConnection) {
   const health = await server.health();
   if (health.role !== "server") {
     throw new Error(
-      "That link is for a rig PC, not a Mission Control server. Open your server's link here, then pair rig PCs under Rigs.",
+      "That is a telescope pairing link. Open your Mission Control server’s link here, then choose Pair a Telescope in the fleet.",
     );
   }
   return (await server.listNodes()).nodes;

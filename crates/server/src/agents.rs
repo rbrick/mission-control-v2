@@ -88,7 +88,7 @@ impl StreamParser {
             Some("stream_event") => {
                 let event = &value["event"];
                 match event.get("type").and_then(|t| t.as_str()) {
-                    Some("content_block_delta") => str_at(event, &["delta", "text"])
+                    Some("content_block_delta") if event["delta"]["type"] == "text_delta" => str_at(event, &["delta", "text"])
                         .map(|text| vec![AgentStreamEvent::Text { text }])
                         .unwrap_or_default(),
                     Some("content_block_start")
@@ -1127,7 +1127,17 @@ impl AgentService {
                 transcript(&request.history)
             );
             let mut args = match def.id {
-                AgentProviderKind::Codex => vec!["exec".into()],
+                AgentProviderKind::Codex => {
+                    let workspace = self.base_dir.join("codex-workspace");
+                    tokio::fs::create_dir_all(&workspace).await
+                        .map_err(|err| format!("Could not create the Codex workspace: {err}"))?;
+                    vec![
+                        "exec".into(),
+                        "--skip-git-repo-check".into(),
+                        "--cd".into(),
+                        workspace.to_string_lossy().into_owned(),
+                    ]
+                }
                 AgentProviderKind::Opencode => vec!["run".into()],
                 _ => Vec::new(),
             };

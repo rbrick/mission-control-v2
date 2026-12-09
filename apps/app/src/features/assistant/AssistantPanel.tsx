@@ -257,7 +257,7 @@ export function AssistantPanel({
         ref={scroll}
         className="flex-1"
         contentContainerClassName="gap-4 p-4"
-        onContentSizeChange={() => scroll.current?.scrollToEnd({ animated: true })}
+        onContentSizeChange={() => scroll.current?.scrollToEnd({ animated: !busy })}
       >
         {providers !== null && !provider ? (
           <View className="gap-3 rounded-xl border border-border p-4">
@@ -292,7 +292,7 @@ export function AssistantPanel({
           <View className="gap-2">
             <Steps steps={live.steps} running />
             {live.text ? (
-              <Text className="text-sm leading-relaxed">{live.text}</Text>
+              <AssistantReply text={live.text} onUseText={setInput} streaming />
             ) : live.steps.length === 0 ? (
               <Text className="text-xs text-muted-foreground">Thinking…</Text>
             ) : null}

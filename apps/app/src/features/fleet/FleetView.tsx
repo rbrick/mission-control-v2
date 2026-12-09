@@ -171,17 +171,17 @@ export function PairRigForm({ onDone }: { readonly onDone?: (() => void) | undef
 
   return (
     <View className="gap-3">
-      <Text className="text-base font-semibold">Pair a rig PC</Text>
+      <Text className="text-base font-semibold">Pair a Telescope</Text>
       <Text className="text-xs leading-relaxed text-muted-foreground">
-        Run Mission Control Node on the rig PC. Its tray icon has “Copy link”; paste it here.
+        Run Mission Control Node on the computer connected to your telescope. Copy the pairing link from its tray icon and paste it here.
       </Text>
       <Input
         value={link}
         onChangeText={setLink}
         autoCapitalize="none"
         autoCorrect={false}
-        placeholder="http://rig-pc:3790/#token=…"
-        accessibilityLabel="Rig PC link"
+        placeholder="http://telescope:3790/#token=…"
+        accessibilityLabel="Telescope pairing link"
         onSubmitEditing={() => void submit()}
       />
       {error ? (
@@ -218,7 +218,7 @@ function PairCard({ alwaysOpen }: { readonly alwaysOpen: boolean }) {
       className="min-h-32 items-center justify-center gap-1.5 rounded-2xl border border-dashed border-border p-6 web:hover:bg-card"
     >
       <Plus size={18} color="#a1a1aa" />
-      <Text className="text-sm text-muted-foreground">Pair a rig PC</Text>
+      <Text className="text-sm text-muted-foreground">Pair a Telescope</Text>
     </Pressable>
   );
 }
@@ -245,7 +245,7 @@ export function FleetView({
           {nodes === null
             ? "Loading rigs…"
             : rigs.length === 0
-              ? "Pair your first rig PC to get started."
+              ? "Pair your first telescope to get started."
               : `${rigs.length} ${rigs.length === 1 ? "rig" : "rigs"}${imaging ? ` · ${imaging} imaging` : ""}`}
         </Text>
       </View>

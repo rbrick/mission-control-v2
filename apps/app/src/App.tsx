@@ -1,7 +1,7 @@
 import { PortalHost } from "@rn-primitives/portal";
 import { ChevronLeft, LayoutGrid, Plus, Settings, Sparkles } from "lucide-react-native";
 import * as React from "react";
-import { Platform, Pressable, ScrollView, StatusBar, useWindowDimensions, View } from "react-native";
+import { Image, Platform, Pressable, ScrollView, StatusBar, useWindowDimensions, View } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { Uniwind, useUniwind } from "uniwind";
 
@@ -23,7 +23,7 @@ type Page = "fleet" | "rig" | "settings";
 function Brand() {
   return (
     <View className="flex-row items-center gap-2.5">
-      <View className="size-6 rounded-md bg-indigo-400" />
+      <Image accessible={false} source={require("../assets/telescope.png")} style={{ width: 24, height: 24 }} />
       <Text className="text-sm font-bold tracking-tight">Mission Control</Text>
     </View>
   );
@@ -74,7 +74,7 @@ function Sidebar({
       <View className="gap-0.5">
         <View className="flex-row items-center justify-between px-2.5 pb-1.5">
           <Text className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Rigs</Text>
-          <Pressable accessibilityLabel="Pair a rig PC" onPress={() => onPage("fleet")}>
+          <Pressable accessibilityLabel="Pair a Telescope" onPress={() => onPage("fleet")}>
             <Plus size={14} color="#71717a" />
           </Pressable>
         </View>
@@ -129,13 +129,15 @@ function CommandBar({ placeholder, hint, onOpen }: { readonly placeholder: strin
 function MissionControlShell() {
   const { theme } = useUniwind();
   const { hydrated, connection, nodes, activeRigKey, status, selectRig } = useNode();
-  const { width } = useWindowDimensions();
+  const { width, height } = useWindowDimensions();
   const wide = width >= 960;
   const [page, setPage] = React.useState<Page>("fleet");
   const rigs = useFleetStatus(page === "fleet");
   const [assistantOpen, setAssistantOpen] = React.useState(false);
   const [request, setRequest] = React.useState<AssistantRequest>();
-  const mainWidth = width - (wide ? 240 + (assistantOpen ? 400 : 0) : 0);
+  const onRig = page === "rig" && nodes !== null && nodes.length > 0;
+  const dockAssistant = onRig && wide && assistantOpen;
+  const mainWidth = width - (wide ? 240 : 0) - (dockAssistant ? 400 : 0);
 
   React.useEffect(() => {
     Uniwind.setTheme("dark");
@@ -165,8 +167,18 @@ function MissionControlShell() {
 
   const activeRig = rigs.find((rig) => rig.key === activeRigKey);
   const rigName = status?.rigName ?? activeRig?.name ?? "this rig";
-  const onRig = page === "rig" && nodes !== null && nodes.length > 0;
   const scopeLabel = onRig ? rigName : "your fleet";
+  const pageContent = (
+    <View className={cn("mx-auto w-full max-w-6xl", wide ? "px-10 py-8" : "p-4")}>
+      {page === "settings" ? (
+        <SettingsView />
+      ) : onRig ? (
+        <RigView key={activeRigKey} wide={mainWidth >= 900} onBack={() => setPage("fleet")} onAsk={(t) => ask(t, false)} />
+      ) : (
+        <FleetView rigs={rigs} onOpenRig={openRig} onAsk={(t) => ask(t)} />
+      )}
+    </View>
+  );
 
   if (!hydrated) return <SafeAreaView className="flex-1 bg-background" />;
   if (!connection) {
@@ -191,7 +203,7 @@ function MissionControlShell() {
       onClose={() => setAssistantOpen(false)}
       onOpenSettings={() => {
         setPage("settings");
-        if (!wide) setAssistantOpen(false);
+        setAssistantOpen(false);
       }}
     />
   );
@@ -204,7 +216,7 @@ function MissionControlShell() {
           <Sidebar page={page} rigs={rigs} activeKey={activeRigKey} onPage={setPage} onOpenRig={openRig} />
         ) : null}
 
-        <View className="flex-1">
+        <View className="min-h-0 min-w-0 flex-1">
           {wide ? null : (
             <View className="flex-row items-center justify-between border-b border-border px-4 py-3">
               {page === "fleet" ? (
@@ -220,19 +232,15 @@ function MissionControlShell() {
               </Pressable>
             </View>
           )}
-          <ScrollView className="flex-1" contentContainerClassName={cn("pb-28", wide ? "px-10 py-8" : "p-4")}>
-            <View className="mx-auto w-full max-w-6xl">
-              {page === "settings" ? (
-                <SettingsView />
-              ) : onRig ? (
-                <RigView key={activeRigKey} wide={mainWidth >= 900} onBack={() => setPage("fleet")} onAsk={(t) => ask(t, false)} />
-              ) : (
-                <FleetView rigs={rigs} onOpenRig={openRig} onAsk={(t) => ask(t)} />
-              )}
-            </View>
-          </ScrollView>
+          {Platform.OS === "web" ? (
+            <main style={{ flex: "1 1 0", minHeight: 0, overflowY: "auto", overscrollBehaviorY: "contain" }}>
+              {pageContent}
+            </main>
+          ) : (
+            <ScrollView className="min-h-0 flex-1">{pageContent}</ScrollView>
+          )}
           {assistantOpen ? null : (
-            <View className="absolute bottom-0 left-0 right-0 items-center p-4">
+            <View className="shrink-0 items-center px-4 pb-4 pt-2">
               <View className="w-full max-w-xl">
                 <CommandBar
                   placeholder={onRig ? `Ask about ${rigName}, or tell it what to do…` : "Ask about your rigs, or tell one what to do…"}
@@ -244,10 +252,29 @@ function MissionControlShell() {
           )}
         </View>
 
-        {/* Kept mounted while closed so the conversation is still there when it reopens. */}
-        {wide ? <View className={cn("w-[400px] border-l border-border", !assistantOpen && "hidden")}>{assistant}</View> : null}
+        {dockAssistant ? <View className="w-[400px]" /> : null}
       </View>
-      {wide ? null : <View className={cn("absolute inset-0 bg-background", !assistantOpen && "hidden")}>{assistant}</View>}
+      {/* Keep the same conversation mounted as the shell changes position. */}
+      <View
+        pointerEvents="box-none"
+        className={cn(
+          "absolute right-0",
+          onRig ? "inset-y-0" : "bottom-0 items-center px-3 pb-3",
+          !assistantOpen && "hidden",
+        )}
+        style={onRig && wide ? { width: 400 } : { left: !onRig && wide ? 240 : 0 }}
+      >
+        <View
+          className={cn(
+            "w-full overflow-hidden bg-background",
+            onRig ? "flex-1" : "max-w-2xl rounded-2xl border border-border shadow-lg",
+            onRig && wide && "border-l border-border",
+          )}
+          style={onRig ? undefined : { height: Math.min(650, height * (wide ? 0.78 : 0.74)) }}
+        >
+          {assistant}
+        </View>
+      </View>
     </SafeAreaView>
   );
 }
