@@ -4,9 +4,10 @@ set -euo pipefail
 PORT="${MISSION_CONTROL_PORT:-3790}"
 BASE_DIR="${MISSION_CONTROL_DIR:-$HOME/.mission-control}"
 INSTALL_DIR="${MISSION_CONTROL_INSTALL_DIR:-$HOME/.local/share/mission-control-node}"
-REPO_URL="https://github.com/rbrick/mission-control-v2.git"
+REPO_URL="https://github.com/rcw-io/mission-control.git"
 BRANCH="main"
 RELEASE_URL=""
+EXPECTED_SHA256=""
 FROM_SOURCE=0
 NO_AUTO_START=0
 UNINSTALL=0
@@ -20,6 +21,7 @@ while [ "$#" -gt 0 ]; do
     --repo-url) REPO_URL="$2"; shift 2 ;;
     --branch) BRANCH="$2"; shift 2 ;;
     --release-url) RELEASE_URL="$2"; shift 2 ;;
+    --expected-sha256) EXPECTED_SHA256="$2"; shift 2 ;;
     --from-source) FROM_SOURCE=1; shift ;;
     --no-auto-start) NO_AUTO_START=1; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
@@ -56,6 +58,59 @@ pick_release_url() {
   else
     printf '%s' "$json" | tr ',' '\n' | grep -F "browser_download_url" | grep -F "/$name\"" | head -n1 | sed -E 's/.*"browser_download_url"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/' || true
   fi
+}
+
+compute_sha256() {
+  local file="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$file" | awk '{print tolower($1)}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$file" | awk '{print tolower($1)}'
+  else
+    echo "Neither sha256sum nor shasum is installed to verify downloads." >&2
+    return 1
+  fi
+}
+
+verify_sha256_hex() {
+  local file="$1"
+  local expected
+  expected="$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')"
+  if ! printf '%s' "$expected" | grep -Eq '^[0-9a-f]{64}$'; then
+    echo "Invalid expected SHA-256 digest: $expected" >&2
+    return 1
+  fi
+  local actual
+  actual="$(compute_sha256 "$file")"
+  if [ "$actual" != "$expected" ]; then
+    echo "SHA-256 verification failed for $(basename "$file"): expected $expected, got $actual" >&2
+    return 1
+  fi
+}
+
+verify_sha256_from_sums() {
+  local sums_file="$1"
+  local target_file="$2"
+  local asset_name="$3"
+  if [ ! -f "$sums_file" ]; then
+    echo "SHA256SUMS.txt missing; refusing unverified binary ($asset_name)." >&2
+    return 1
+  fi
+  local expected
+  expected="$(awk -v name="$asset_name" '{
+    hash = tolower($1);
+    file = $2;
+    sub(/^\*/, "", file);
+    if (hash ~ /^[0-9a-f]{64}$/ && (file == name || index(file, "/" name) > 0)) {
+      print hash;
+      exit;
+    }
+  }' "$sums_file")"
+  if [ -z "$expected" ]; then
+    echo "SHA256SUMS.txt does not contain an entry for $asset_name." >&2
+    return 1
+  fi
+  verify_sha256_hex "$target_file" "$expected"
 }
 
 stop_service() {
@@ -137,25 +192,42 @@ if [ "$INSTALLED_PAYLOAD" -eq 0 ] && [ "$FROM_SOURCE" -eq 0 ]; then
       *.tar.gz|*.tgz)
         DOWNLOADED="$STAGE_DIR/release.tar.gz"
         curl -fsSL "$RELEASE_URL" -o "$DOWNLOADED"
+        if [ -n "$EXPECTED_SHA256" ]; then
+          verify_sha256_hex "$DOWNLOADED" "$EXPECTED_SHA256"
+        else
+          echo "Warning: --release-url passed without --expected-sha256; skipping checksum check." >&2
+        fi
         tar -xzf "$DOWNLOADED" -C "$STAGE_DIR"
         ;;
       *.zip)
         DOWNLOADED="$STAGE_DIR/release.zip"
         curl -fsSL "$RELEASE_URL" -o "$DOWNLOADED"
+        if [ -n "$EXPECTED_SHA256" ]; then
+          verify_sha256_hex "$DOWNLOADED" "$EXPECTED_SHA256"
+        else
+          echo "Warning: --release-url passed without --expected-sha256; skipping checksum check." >&2
+        fi
         unzip -q "$DOWNLOADED" -d "$STAGE_DIR"
         ;;
       *)
         DOWNLOADED="$STAGE_DIR/mission-control-node"
         curl -fsSL "$RELEASE_URL" -o "$DOWNLOADED"
+        if [ -n "$EXPECTED_SHA256" ]; then
+          verify_sha256_hex "$DOWNLOADED" "$EXPECTED_SHA256"
+        else
+          echo "Warning: --release-url passed without --expected-sha256; skipping checksum check." >&2
+        fi
         chmod +x "$DOWNLOADED"
         ;;
     esac
   else
     REPO_SLUG="$(printf '%s' "$REPO_URL" | sed -nE 's#.*github\.com[:/]([^/]+/[^/.]+)(\.git)?$#\1#p')"
+    SUMS_FILE="$STAGE_DIR/SHA256SUMS.txt"
     if [ -n "$REPO_SLUG" ] && command -v gh >/dev/null 2>&1; then
       step "Checking latest GitHub release via gh CLI ($REPO_SLUG)"
       for asset_name in "${CANDIDATE_ASSETS[@]}"; do
-        if gh release download -R "$REPO_SLUG" -p "$asset_name" -D "$STAGE_DIR" >/dev/null 2>&1; then
+        if gh release download -R "$REPO_SLUG" -p "$asset_name" -p "SHA256SUMS.txt" -D "$STAGE_DIR" >/dev/null 2>&1; then
+          verify_sha256_from_sums "$SUMS_FILE" "$STAGE_DIR/$asset_name" "$asset_name"
           case "$asset_name" in
             *.tar.gz) tar -xzf "$STAGE_DIR/$asset_name" -C "$STAGE_DIR" ;;
           esac
@@ -167,11 +239,18 @@ if [ "$INSTALLED_PAYLOAD" -eq 0 ] && [ "$FROM_SOURCE" -eq 0 ]; then
     if [ -z "$DOWNLOADED" ] && [ -n "$REPO_SLUG" ]; then
       RELEASE_JSON="$(curl -fsSL "https://api.github.com/repos/$REPO_SLUG/releases/latest" 2>/dev/null || true)"
       if [ -n "$RELEASE_JSON" ]; then
+        SUMS_URL="$(pick_release_url "$RELEASE_JSON" "SHA256SUMS.txt")"
         for asset_name in "${CANDIDATE_ASSETS[@]}"; do
           ASSET_URL="$(pick_release_url "$RELEASE_JSON" "$asset_name")"
           if [ -n "$ASSET_URL" ]; then
-            step "Downloading $asset_name from GitHub release"
+            if [ -z "$SUMS_URL" ]; then
+              echo "Release does not provide SHA256SUMS.txt; refusing unverified binary." >&2
+              exit 1
+            fi
+            step "Downloading $asset_name and SHA256SUMS.txt from GitHub release"
+            curl -fsSL "$SUMS_URL" -o "$SUMS_FILE"
             curl -fsSL "$ASSET_URL" -o "$STAGE_DIR/$asset_name"
+            verify_sha256_from_sums "$SUMS_FILE" "$STAGE_DIR/$asset_name" "$asset_name"
             case "$asset_name" in
               *.tar.gz) tar -xzf "$STAGE_DIR/$asset_name" -C "$STAGE_DIR" ;;
             esac

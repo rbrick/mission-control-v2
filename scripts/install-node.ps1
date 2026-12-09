@@ -11,10 +11,11 @@ param(
   [string]$BaseDir = (Join-Path $HOME ".mission-control"),
   [string]$InstallDir = (Join-Path $env:LOCALAPPDATA "mission-control-node"),
   [string]$ReleaseUrl = "",
-  [string]$RepoUrl = "https://github.com/rbrick/mission-control-v2.git",
+  [string]$ExpectedSha256 = "",
+  [string]$RepoUrl = "https://github.com/rcw-io/mission-control.git",
   [string]$Branch = "main",
   [string]$TaskName = "Mission Control Node",
-  [string]$AstrocamRepository = "rbrick/astrocam-rtsp",
+  [string]$AstrocamRepository = "rcw-io/astrocam-rtsp",
   [switch]$FromSource,
   [switch]$SkipCameraInstall,
   [switch]$NoAutoStart,
@@ -29,6 +30,8 @@ $CameraDir = Join-Path $InstallDir "tools\astrocam-rtsp"
 $ServerExe = Join-Path $BinDir "mission-control-node.exe"
 $LegacyEntry = Join-Path $InstallDir "dist\bin.mjs"
 $CameraExe = Join-Path $CameraDir "astrocam-rtsp.exe"
+$AstrocamVersion = "0.2.5"
+$AstrocamPinnedSha256 = "db99b09e83a8358d714cf96e57438ec1ef732a276b685d4020eccfe23db294f3"
 
 function Write-Step([string]$Message) { Write-Host "`n==> $Message" -ForegroundColor Cyan }
 
@@ -78,6 +81,31 @@ function Copy-StageBinary([string]$StageDir) {
   if ($null -eq $foundExe) { return $false }
   Copy-Item -Force $foundExe.FullName $ServerExe
   return $true
+}
+
+function Assert-FileSha256([string]$Path, [string]$ExpectedHex, [string]$Label) {
+  $expected = $ExpectedHex.Trim().ToLowerInvariant()
+  if ($expected.Length -ne 64 -or $expected -notmatch "^[0-9a-f]{64}$") {
+    throw "Invalid expected SHA-256 digest for ${Label}: '$ExpectedHex'"
+  }
+  $actual = (Get-FileHash -Algorithm SHA256 -Path $Path).Hash.ToLowerInvariant()
+  if ($actual -ne $expected) {
+    throw "SHA-256 verification failed for ${Label}: expected $expected, got $actual."
+  }
+}
+
+function Get-ExpectedSha256([string]$SumsFile, [string]$AssetName) {
+  if (-not (Test-Path $SumsFile)) { return $null }
+  foreach ($line in (Get-Content -Path $SumsFile)) {
+    if ($line -match "^\s*([0-9A-Fa-f]{64})\s+\*?(.+?)\s*$") {
+      $hash = $Matches[1].ToLowerInvariant()
+      $file = $Matches[2].Replace("\", "/")
+      if ($file -eq $AssetName -or $file.EndsWith("/$AssetName")) {
+        return $hash
+      }
+    }
+  }
+  return $null
 }
 
 Update-SessionPath
@@ -130,12 +158,19 @@ if (-not $InstalledPayload -and -not $FromSource) {
   try {
     New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
     $DownloadedFile = $null
+    $SumsFile = Join-Path $StageDir "SHA256SUMS.txt"
+    $RequireSumsVerification = $false
 
     if ($ReleaseUrl -ne "") {
       Write-Step "Downloading prebuilt node from $ReleaseUrl"
       $FileName = if ($ReleaseUrl -match "\.zip(\?.*)?$") { "release.zip" } else { "mission-control-node.exe" }
       $DownloadedFile = Join-Path $StageDir $FileName
       Invoke-WebRequest $ReleaseUrl -OutFile $DownloadedFile
+      if ($ExpectedSha256 -ne "") {
+        Assert-FileSha256 $DownloadedFile $ExpectedSha256 $FileName
+      } else {
+        Write-Host "Warning: -ReleaseUrl provided without -ExpectedSha256; skipping checksum verification." -ForegroundColor Yellow
+      }
     } else {
       $RepoSlug = $null
       if ($RepoUrl -match "github\.com[:/]([^/]+/[^/.]+?)(\.git)?$") {
@@ -146,10 +181,11 @@ if (-not $InstalledPayload -and -not $FromSource) {
         Write-Step "Checking latest GitHub release via gh CLI ($RepoSlug)"
         foreach ($AssetName in $AssetNames) {
           try {
-            & gh release download -R $RepoSlug -p $AssetName -D $StageDir 2>$null
+            & gh release download -R $RepoSlug -p $AssetName -p "SHA256SUMS.txt" -D $StageDir 2>$null
             $Cand = Join-Path $StageDir $AssetName
             if ($LASTEXITCODE -eq 0 -and (Test-Path $Cand)) {
               $DownloadedFile = $Cand
+              $RequireSumsVerification = $true
               break
             }
           } catch {}
@@ -161,17 +197,33 @@ if (-not $InstalledPayload -and -not $FromSource) {
           foreach ($AssetName in $AssetNames) {
             $asset = $rel.assets | Where-Object { $_.name -eq $AssetName } | Select-Object -First 1
             if ($null -ne $asset) {
-              Write-Step "Downloading $($asset.name) from GitHub release"
+              $sumsAsset = $rel.assets | Where-Object { $_.name -eq "SHA256SUMS.txt" } | Select-Object -First 1
+              if ($null -eq $sumsAsset) {
+                throw "Release does not contain SHA256SUMS.txt; refusing unverified binary."
+              }
+              Write-Step "Downloading $($asset.name) and SHA256SUMS.txt from GitHub release"
               $DownloadedFile = Join-Path $StageDir $asset.name
+              Invoke-WebRequest $sumsAsset.browser_download_url -OutFile $SumsFile
               Invoke-WebRequest $asset.browser_download_url -OutFile $DownloadedFile
+              $RequireSumsVerification = $true
               break
             }
           }
-        } catch {}
+        } catch {
+          throw
+        }
       }
     }
 
     if ($DownloadedFile) {
+      if ($RequireSumsVerification) {
+        $assetLeaf = Split-Path $DownloadedFile -Leaf
+        $expectedHash = Get-ExpectedSha256 $SumsFile $assetLeaf
+        if (-not $expectedHash) {
+          throw "SHA256SUMS.txt is missing or does not list '$assetLeaf'."
+        }
+        Assert-FileSha256 $DownloadedFile $expectedHash $assetLeaf
+      }
       if ($DownloadedFile -like "*.zip") {
         Expand-Archive -Path $DownloadedFile -DestinationPath $StageDir -Force
         $InstalledPayload = Copy-StageBinary $StageDir
@@ -217,16 +269,19 @@ if (-not $InstalledPayload) {
 }
 
 if (-not $SkipCameraInstall) {
-  Write-Step "Installing pier camera server (astrocam-rtsp)"
-  $release = $null
+  Write-Step "Installing pier camera server (astrocam-rtsp v$AstrocamVersion)"
+  $tempCamera = Join-Path $env:TEMP ("astrocam-rtsp-" + [guid]::NewGuid().ToString("N") + ".exe")
   try {
-    $release = Invoke-RestMethod "https://api.github.com/repos/$AstrocamRepository/releases/latest" -Headers @{ "User-Agent" = "mission-control-installer" }
-  } catch {}
-  $asset = $release.assets | Where-Object { $_.name -like "*.exe" -and $_.name -match "windows|win64|x86_64|x64" } | Select-Object -First 1
-  if ($null -ne $asset) {
-    Invoke-WebRequest $asset.browser_download_url -OutFile $CameraExe
-  } elseif (-not (Test-Path $CameraExe)) {
-    Write-Host "No prebuilt astrocam-rtsp Windows release found; skipping automatic download." -ForegroundColor Yellow
+    $camUrl = "https://github.com/$AstrocamRepository/releases/download/v$AstrocamVersion/astrocam-rtsp-windows-x64.exe"
+    Invoke-WebRequest $camUrl -OutFile $tempCamera
+    Assert-FileSha256 $tempCamera $AstrocamPinnedSha256 "astrocam-rtsp-windows-x64.exe"
+    Move-Item -Force $tempCamera $CameraExe
+  } catch {
+    Remove-Item -Force $tempCamera -ErrorAction SilentlyContinue
+    if (-not (Test-Path $CameraExe)) {
+      throw
+    }
+    Write-Host "Warning: failed downloading verified astrocam-rtsp update: $($_.Exception.Message)" -ForegroundColor Yellow
   }
 
   $asiSdk = Get-ChildItem -Path @($env:ProgramW6432, $env:ProgramFiles, ${env:ProgramFiles(x86)}) -Filter "ASICamera2.dll" -Recurse -ErrorAction SilentlyContinue |

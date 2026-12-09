@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 
-pub const DEFAULT_REPO: &str = "rbrick/mission-control-v2";
+pub const DEFAULT_REPO: &str = "rcw-io/mission-control";
 
 #[derive(Debug, Deserialize)]
 struct Release {
@@ -66,8 +67,42 @@ pub fn expected_sha256(sums: &str, name: &str) -> Option<String> {
     })
 }
 
+pub fn validate_repo_slug(repo: &str) -> Result<(&str, &str), String> {
+    let trimmed = repo.trim();
+    let Some((owner, name)) = trimmed.split_once('/') else {
+        return Err("Update repository must be formatted as owner/repo.".into());
+    };
+    if name.contains('/') {
+        return Err("Update repository must be formatted as owner/repo.".into());
+    }
+    let valid_part = |part: &str| {
+        !part.is_empty()
+            && part.len() <= 100
+            && part != "."
+            && part != ".."
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    };
+    if !valid_part(owner) || !valid_part(name) {
+        return Err("Update repository contains invalid characters.".into());
+    }
+    Ok((owner, name))
+}
+
+fn is_allowed_github_download_host(host: &str) -> bool {
+    let lower = host.trim().to_ascii_lowercase();
+    lower == "api.github.com"
+        || lower == "github.com"
+        || lower == "objects.githubusercontent.com"
+        || lower == "release-assets.githubusercontent.com"
+        || lower.ends_with(".githubusercontent.com")
+}
+
 fn client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
         .user_agent(concat!("mission-control-node/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| e.to_string())
@@ -85,18 +120,60 @@ async fn download(
     asset: &Asset,
     token: Option<&str>,
 ) -> Result<Vec<u8>, String> {
-    let res = with_auth(http.get(&asset.url), token)
-        .header("accept", "application/octet-stream")
-        .send()
-        .await
-        .map_err(|e| format!("Downloading {} failed: {e}", asset.name))?;
-    if !res.status().is_success() {
-        return Err(format!("Downloading {} failed: HTTP {}", asset.name, res.status()));
+    let mut url = reqwest::Url::parse(&asset.url)
+        .map_err(|e| format!("Invalid download URL for {}: {e}", asset.name))?;
+    for _hop in 0..4 {
+        if url.scheme() != "https" {
+            return Err(format!("Refusing non-HTTPS download URL for {}.", asset.name));
+        }
+        let Some(host) = url.host_str() else {
+            return Err(format!("Download URL for {} has no host.", asset.name));
+        };
+        if !is_allowed_github_download_host(host) {
+            return Err(format!(
+                "Refusing asset download from untrusted host '{host}'."
+            ));
+        }
+        let mut req = http
+            .get(url.clone())
+            .header("accept", "application/octet-stream");
+        if host.eq_ignore_ascii_case("api.github.com") {
+            req = with_auth(req, token);
+        }
+        let res = req
+            .send()
+            .await
+            .map_err(|e| format!("Downloading {} failed: {e}", asset.name))?;
+        if res.status().is_redirection() {
+            let Some(location) = res
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+            else {
+                return Err(format!(
+                    "Downloading {} failed: redirect missing Location header.",
+                    asset.name
+                ));
+            };
+            url = url.join(location).map_err(|e| {
+                format!("Downloading {} failed: invalid redirect URL: {e}", asset.name)
+            })?;
+            continue;
+        }
+        if !res.status().is_success() {
+            return Err(format!(
+                "Downloading {} failed: HTTP {}",
+                asset.name,
+                res.status()
+            ));
+        }
+        return res
+            .bytes()
+            .await
+            .map(|b| b.to_vec())
+            .map_err(|e| format!("Downloading {} failed: {e}", asset.name));
     }
-    res.bytes()
-        .await
-        .map(|b| b.to_vec())
-        .map_err(|e| format!("Downloading {} failed: {e}", asset.name))
+    Err(format!("Too many redirects while downloading {}.", asset.name))
 }
 
 /// Puts `bytes` in place of the executable at `target`. Windows can rename a running exe but not
@@ -132,13 +209,14 @@ pub async fn run_update(
     token: Option<&str>,
     check_only: bool,
 ) -> Result<UpdateOutcome, String> {
+    let (owner, repo_name) = validate_repo_slug(repo)?;
     let current = env!("CARGO_PKG_VERSION").to_string();
     let asset_name = platform_asset(binary)
         .ok_or_else(|| "No prebuilt release for this platform; build from source.".to_string())?;
     let asset_name = asset_name.as_str();
     let http = client()?;
     let res = with_auth(
-        http.get(format!("https://api.github.com/repos/{repo}/releases/latest")),
+        http.get(format!("https://api.github.com/repos/{owner}/{repo_name}/releases/latest")),
         token,
     )
     .header("accept", "application/vnd.github+json")
@@ -170,10 +248,14 @@ pub async fn run_update(
     let sums_text = String::from_utf8(download(&http, sums, token).await?)
         .map_err(|_| "SHA256SUMS.txt is not text.".to_string())?;
     let expected = expected_sha256(&sums_text, asset_name)
-        .ok_or_else(|| format!("SHA256SUMS.txt does not list {asset_name}."))?;
+        .ok_or_else(|| format!("SHA256SUMS.txt does not list {asset_name}."))?
+        .to_ascii_lowercase();
     let bytes = download(&http, binary, token).await?;
     let actual = format!("{:x}", Sha256::digest(&bytes));
-    if actual != expected {
+    let digest_ok = expected.len() == 64
+        && actual.len() == expected.len()
+        && bool::from(actual.as_bytes().ct_eq(expected.as_bytes()));
+    if !digest_ok {
         return Err(format!(
             "Checksum mismatch for {asset_name}: expected {expected}, got {actual}. Nothing was changed."
         ));
@@ -225,5 +307,18 @@ mod tests {
         assert_eq!(tokio::fs::read(&exe).await.unwrap(), b"new");
         assert!(!exe.with_extension("new").exists());
         let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    #[test]
+    fn validates_repo_slugs_and_download_hosts() {
+        assert_eq!(validate_repo_slug("rcw-io/mission-control").unwrap(), ("rcw-io", "mission-control"));
+        assert!(validate_repo_slug("bad").is_err());
+        assert!(validate_repo_slug("owner/repo/extra").is_err());
+        assert!(validate_repo_slug("../evil").is_err());
+        assert!(validate_repo_slug("owner/repo?x=1").is_err());
+
+        assert!(is_allowed_github_download_host("api.github.com"));
+        assert!(is_allowed_github_download_host("objects.githubusercontent.com"));
+        assert!(!is_allowed_github_download_host("evil.example.com"));
     }
 }

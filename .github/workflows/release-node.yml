@@ -292,31 +292,53 @@ jobs:
     needs: prepare-and-web
     runs-on: ubuntu-latest
     steps:
+      - name: Check Android release signing secrets
+        id: signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Android release keystore secrets not configured; skipping APK build instead of publishing a debug-signed APK."
+          fi
+
       - name: Checkout repository
+        if: steps.signing.outputs.enabled == 'true'
         uses: actions/checkout@v4
 
       - name: Setup pnpm
+        if: steps.signing.outputs.enabled == 'true'
         uses: pnpm/action-setup@v4
 
       - name: Setup Node.js 22
+        if: steps.signing.outputs.enabled == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: "pnpm"
 
       - name: Setup Java 17
+        if: steps.signing.outputs.enabled == 'true'
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
       - name: Setup Gradle cache
+        if: steps.signing.outputs.enabled == 'true'
         uses: gradle/actions/setup-gradle@v4
 
       - name: Install dependencies
+        if: steps.signing.outputs.enabled == 'true'
         run: pnpm install --frozen-lockfile
 
       - name: Stamp app version
+        if: steps.signing.outputs.enabled == 'true'
         env:
           VERSION: ${{ needs.prepare-and-web.outputs.version }}
         run: |
@@ -330,24 +352,44 @@ jobs:
           '
 
       - name: Generate native Android project
+        if: steps.signing.outputs.enabled == 'true'
         working-directory: apps/app
         env:
           EXPO_NO_TYPESCRIPT_SETUP: "1"
           CI: "1"
         run: pnpm exec expo prebuild --platform android --no-install --clean
 
-      # Release builds sign with the template's debug key: installable by sideloading, not for Play.
-      - name: Build release APK (arm64)
+      - name: Build signed release APK (arm64)
+        if: steps.signing.outputs.enabled == 'true'
         working-directory: apps/app/android
-        run: ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          ./gradlew assembleRelease \
+            -PreactNativeArchitectures=arm64-v8a \
+            -Pandroid.injected.signing.store.file="$RUNNER_TEMP/release.keystore" \
+            -Pandroid.injected.signing.store.password="$ANDROID_KEYSTORE_PASSWORD" \
+            -Pandroid.injected.signing.key.alias="$ANDROID_KEY_ALIAS" \
+            -Pandroid.injected.signing.key.password="$ANDROID_KEY_PASSWORD" \
+            --no-daemon
+
+      - name: Clean up release keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.keystore"
 
       - name: Collect APK
+        if: steps.signing.outputs.enabled == 'true'
         run: |
           mkdir -p dist-release
           cp apps/app/android/app/build/outputs/apk/release/app-release.apk \
             dist-release/mission-control-android-arm64.apk
 
       - name: Upload APK artifact
+        if: steps.signing.outputs.enabled == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: release-android
@@ -400,7 +442,7 @@ jobs:
           - **\`mission-control-node-{windows-x64.zip,linux-x64.tar.gz,linux-arm64.tar.gz,macos-arm64.tar.gz}\`** — standalone binaries; \`install-node.ps1\` / \`install-node.sh\` set up the background service.
 
           ### Mobile
-          - **\`mission-control-android-arm64.apk\`** — Android app to sideload (allow installs from unknown sources), then connect it with your server's link.
+          - **\`mission-control-android-arm64.apk\`** (included when signed with the release keystore) — signed Android APK; connect it with your server's link.
 
           Verify downloads against **\`SHA256SUMS.txt\`**.
           EOF

@@ -7,10 +7,13 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
 use tokio::sync::{broadcast, Mutex, Notify, RwLock};
 use tokio::task::JoinHandle;
+use uuid::Uuid;
 
 use crate::camera::h264::AccessUnit;
 use crate::camera::rtsp::{validate_and_sanitize_rtsp_url, PierCameraError, PierCameraErrorReason};
@@ -21,7 +24,10 @@ use crate::types::{
     PierCameraStateKind,
 };
 
+const ASTROCAM_REPO: &str = "rcw-io/astrocam-rtsp";
 const ASTROCAM_VERSION: &str = "0.2.5";
+const ASTROCAM_WINDOWS_X64_SHA256: &str =
+    "db99b09e83a8358d714cf96e57438ec1ef732a276b685d4020eccfe23db294f3";
 const SUBSCRIBER_BUFFER: usize = 256;
 const MAX_CACHED_UNITS: usize = 600;
 const IDLE_TTL: Duration = Duration::from_secs(10);
@@ -214,9 +220,16 @@ impl CameraManager {
         let dir = self.astrocam_dir();
         tokio::fs::create_dir_all(&dir).await.map_err(|e| e.to_string())?;
         let url = format!(
-            "https://github.com/rbrick/astrocam-rtsp/releases/download/v{ASTROCAM_VERSION}/astrocam-rtsp-windows-x64.exe"
+            "https://github.com/{ASTROCAM_REPO}/releases/download/v{ASTROCAM_VERSION}/astrocam-rtsp-windows-x64.exe"
         );
-        let resp = reqwest::get(&url)
+        let http = reqwest::Client::builder()
+            .https_only(true)
+            .timeout(Duration::from_secs(60))
+            .build()
+            .map_err(|e| format!("Could not initialize camera server downloader: {e}"))?;
+        let resp = http
+            .get(&url)
+            .send()
             .await
             .map_err(|e| format!("Could not download the camera server: {e}"))?;
         if !resp.status().is_success() {
@@ -232,10 +245,26 @@ impl CameraManager {
         if bytes.len() > 32 * 1024 * 1024 {
             return Err("Camera server download exceeded 32 MB.".into());
         }
-        let temp_path = dir.join(format!("astrocam-rtsp.{}.tmp", std::process::id()));
-        tokio::fs::write(&temp_path, &bytes)
-            .await
-            .map_err(|e| e.to_string())?;
+        verify_astrocam_sha256(&bytes, ASTROCAM_WINDOWS_X64_SHA256)?;
+
+        let temp_path = dir.join(format!(
+            "astrocam-rtsp.{}.{}.tmp",
+            std::process::id(),
+            Uuid::new_v4().simple()
+        ));
+        let mut opts = tokio::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        let write_res: std::io::Result<()> = async {
+            use tokio::io::AsyncWriteExt;
+            let mut file = opts.open(&temp_path).await?;
+            file.write_all(&bytes).await?;
+            file.flush().await
+        }
+        .await;
+        if let Err(err) = write_res {
+            let _ = tokio::fs::remove_file(&temp_path).await;
+            return Err(err.to_string());
+        }
         let out = run_hidden_output(&temp_path, &["--version"], Duration::from_secs(10)).await;
         match out {
             Ok(stdout) if stdout.contains(&format!("astrocam-rtsp {ASTROCAM_VERSION}")) => {
@@ -797,4 +826,29 @@ async fn run_hidden_output(exe: &Path, args: &[&str], timeout: Duration) -> Resu
         return Err(String::from_utf8_lossy(&output.stderr).to_string());
     }
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+fn verify_astrocam_sha256(bytes: &[u8], expected_hex: &str) -> Result<(), String> {
+    let expected = expected_hex.trim().to_ascii_lowercase();
+    let actual = format!("{:x}", Sha256::digest(bytes));
+    if actual.len() == expected.len() && bool::from(actual.as_bytes().ct_eq(expected.as_bytes())) {
+        Ok(())
+    } else {
+        Err(format!(
+            "Camera server download failed SHA-256 verification (expected {expected}, got {actual})."
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verifies_astrocam_sha256_before_writing() {
+        let payload = b"astrocam-binary-sample";
+        let expected = format!("{:x}", Sha256::digest(payload));
+        assert!(verify_astrocam_sha256(payload, &expected).is_ok());
+        assert!(verify_astrocam_sha256(b"tampered", &expected).is_err());
+    }
 }
