@@ -111,13 +111,18 @@ export function TargetsAndSequencesView({
 
   const online = status?.control.state === "online";
   const canSequence = Boolean(status?.capabilities?.sequencing);
-  const fov = status?.optics ? fieldOfView(status.optics) : targetsData?.fov;
+  const optics = status?.optics;
+  const fallbackFov = targetsData?.fov;
+  const fov = React.useMemo(
+    () => (optics ? fieldOfView(optics) : fallbackFov),
+    [optics, fallbackFov],
+  );
   const allSequences = config?.sequences ?? [];
   const savedSequences = allSequences.filter(
     (seq) => seq.rigId === undefined || activeRigId === undefined || seq.rigId === activeRigId,
   );
 
-  const run = async (action: () => Promise<string>) => {
+  const run = React.useCallback(async (action: () => Promise<string>) => {
     if (!client || busy) return;
     setBusy(true);
     setActionMessage(null);
@@ -129,16 +134,19 @@ export function TargetsAndSequencesView({
     } finally {
       setBusy(false);
     }
-  };
+  }, [client, busy, refreshStatus]);
 
-  const slew = (target: { readonly name: string; readonly raDeg: number; readonly decDeg: number }, center: boolean) =>
-    run(async () => {
-      const res = await client!.mountCommand(
-        { action: "slew", target, center },
-        activeRigId,
-      );
-      return res.result || `Slewing to ${target.name}.`;
-    });
+  const slew = React.useCallback(
+    (target: { readonly name: string; readonly raDeg: number; readonly decDeg: number }, center: boolean) =>
+      run(async () => {
+        const res = await client!.mountCommand(
+          { action: "slew", target, center },
+          activeRigId,
+        );
+        return res.result || `Slewing to ${target.name}.`;
+      }),
+    [client, activeRigId, run],
+  );
 
   const sequenceCommand = (
     cmd: { readonly action: "load"; readonly name: string } | { readonly action: "start" | "stop" },
@@ -150,7 +158,7 @@ export function TargetsAndSequencesView({
       return successText;
     });
 
-  const frameTarget = (target: ObservatoryTargetCandidate) => {
+  const frameTarget = React.useCallback((target: ObservatoryTargetCandidate) => {
     setFraming({
       targetName: target.name ? `${target.id} (${target.name})` : target.id,
       raDeg: target.raDeg,
@@ -158,7 +166,25 @@ export function TargetsAndSequencesView({
       positionAngleDeg: 0,
     });
     setEditor(null);
-  };
+  }, []);
+
+  const handleImageTarget = React.useMemo(
+    () => (onAskAgent ? (target: ObservatoryTargetCandidate) => onAskAgent(imageTargetPrompt(target)) : undefined),
+    [onAskAgent],
+  );
+
+  const handleSlewTarget = React.useCallback(
+    (target: ObservatoryTargetCandidate) =>
+      void slew(
+        {
+          name: target.name ? `${target.id} (${target.name})` : target.id,
+          raDeg: target.raDeg,
+          decDeg: target.decDeg,
+        },
+        false,
+      ),
+    [slew],
+  );
 
   const openEditor = (sequence?: ObservatorySequence, from?: Framing) => {
     const base = sequence
@@ -458,17 +484,8 @@ export function TargetsAndSequencesView({
               busy={busy}
               canSlew={online}
               onFrame={frameTarget}
-              onImage={onAskAgent ? (target) => onAskAgent(imageTargetPrompt(target)) : undefined}
-              onSlew={(target) =>
-                void slew(
-                  {
-                    name: target.name ? `${target.id} (${target.name})` : target.id,
-                    raDeg: target.raDeg,
-                    decDeg: target.decDeg,
-                  },
-                  false,
-                )
-              }
+              onImage={handleImageTarget}
+              onSlew={handleSlewTarget}
             />
           )}
         </CardContent>
