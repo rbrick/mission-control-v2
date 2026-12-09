@@ -10,14 +10,14 @@ const decodeReady = Schema.decodeUnknownSync(Schema.fromJsonString(ObservatoryCa
 
 export const observatoryCameraStreamUrl = (input: {
   readonly baseUrl: string;
-  readonly token?: string | undefined;
+  readonly wsTicket?: string | undefined;
   readonly rigId?: string | undefined;
 }): string => {
   const base = input.baseUrl.replace(/\/+$/, "");
   const url = new URL(`${base}${OBSERVATORY_CAMERA_STREAM_PATH}`);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  if (input.token !== undefined && input.token !== "") {
-    url.searchParams.set("token", input.token);
+  if (input.wsTicket !== undefined && input.wsTicket !== "") {
+    url.searchParams.set("wsTicket", input.wsTicket);
   }
   if (input.rigId !== undefined && input.rigId !== "") {
     url.searchParams.set("rig", input.rigId);

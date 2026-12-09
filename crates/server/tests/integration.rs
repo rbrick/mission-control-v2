@@ -19,7 +19,7 @@ use mission_control_node::types::AgentProviderKind;
 use mission_control_server::agents::{
     AgentCommandResult, AgentExecutor, AgentProcessHandle, AgentService, GetServerUrlFn, GetTokenFn,
 };
-use mission_control_server::config::load_server_config;
+use mission_control_server::config::{load_server_config, rotate_server_token};
 use mission_control_server::fleet::Fleet;
 use mission_control_server::server::{start_server, ServerOptions};
 
@@ -321,19 +321,66 @@ async fn pairs_nodes_relays_rigs_and_runs_agents_across_the_fleet() {
         .unwrap();
     assert_eq!(blocked_mcp.status(), StatusCode::FORBIDDEN);
 
-    // 4. The camera WebSocket is relayed too: the node has no camera, and its close reaches us.
-    let ws_url = format!(
+    // 4. Camera WebSocket relay rejects ?token= and enforces single-use wsTickets.
+    let http_query_denied = client
+        .get(format!(
+            "{}/api/nodes?token={}",
+            started.url,
+            auth.trim_start_matches("Bearer ")
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(http_query_denied.status(), StatusCode::UNAUTHORIZED);
+
+    let ws_query_err = tokio_tungstenite::connect_async(format!(
         "ws://127.0.0.1:{}/api/nodes/{node_id}/ws/observatory/camera?token={}",
         started.port,
         auth.trim_start_matches("Bearer ")
+    ))
+    .await
+    .expect_err("query ?token= on WS relay must fail");
+    match ws_query_err {
+        tokio_tungstenite::tungstenite::Error::Http(resp) => {
+            assert_eq!(resp.status().as_u16(), 401);
+        }
+        other => panic!("expected HTTP 401 on ?token= WS relay, got: {other:?}"),
+    }
+
+    let ticket_payload: Value = client
+        .post(format!("{}/api/nodes/{node_id}/api/observatory/ws-ticket", started.url))
+        .header("authorization", &auth)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let ws_ticket = ticket_payload["ticket"].as_str().unwrap();
+
+    let ws_url = format!(
+        "ws://127.0.0.1:{}/api/nodes/{node_id}/ws/observatory/camera?wsTicket={ws_ticket}",
+        started.port,
     );
-    let (mut socket, _) = tokio_tungstenite::connect_async(ws_url).await.unwrap();
+    let (mut socket, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
     let closed = tokio::time::timeout(Duration::from_secs(5), socket.next()).await.unwrap();
     match closed {
         Some(Ok(tokio_tungstenite::tungstenite::Message::Close(Some(frame)))) => {
             assert_eq!(u16::from(frame.code), 4503);
         }
         other => panic!("expected the node's 4503 close, got {other:?}"),
+    }
+
+    let ws_replay_err = tokio_tungstenite::connect_async(&ws_url)
+        .await
+        .expect_err("replayed WS ticket must fail");
+    match ws_replay_err {
+        tokio_tungstenite::tungstenite::Error::Http(resp) => {
+            assert_eq!(resp.status().as_u16(), 401);
+        }
+        other => panic!("expected HTTP 401 on replayed WS ticket, got: {other:?}"),
     }
 
     // 5. Fleet MCP: rigs are addressed as nodeId/rigId, or default to the rig the user has open.
@@ -566,6 +613,23 @@ async fn pairs_nodes_relays_rigs_and_runs_agents_across_the_fleet() {
         .await
         .unwrap();
     assert_eq!(gone.status(), StatusCode::NOT_FOUND);
+
+    // 8. Live server token rotation rejects the old token and accepts the new token without restart.
+    let rotated = rotate_server_token(server_dir.path()).await.unwrap();
+    let old_denied = client
+        .get(format!("{}/api/nodes", started.url))
+        .header("authorization", &auth)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(old_denied.status(), StatusCode::UNAUTHORIZED);
+    let rotated_ok = client
+        .get(format!("{}/api/nodes", started.url))
+        .bearer_auth(&rotated.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rotated_ok.status(), StatusCode::OK);
 
     agents.dispose().await;
     started.close().await;

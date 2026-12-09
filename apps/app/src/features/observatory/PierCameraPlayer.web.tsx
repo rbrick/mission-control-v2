@@ -9,7 +9,8 @@ import { Text } from "../../components/ui/text";
 export type CameraStreamState = "connecting" | "streaming" | "unsupported" | "error";
 
 export interface PierCameraPlayerProps {
-  readonly streamUrl: string;
+  readonly resolveStreamUrl: (signal: AbortSignal) => Promise<string>;
+  readonly rigId?: string | undefined;
   readonly detail?: string | undefined;
 }
 
@@ -21,7 +22,7 @@ const MediaSourceType: typeof MediaSource | undefined =
   (globalThis as { ManagedMediaSource?: typeof MediaSource }).ManagedMediaSource ??
   globalThis.MediaSource;
 
-export function PierCameraPlayer({ streamUrl, detail }: PierCameraPlayerProps) {
+export function PierCameraPlayer({ resolveStreamUrl, rigId, detail }: PierCameraPlayerProps) {
   const videoRef = React.useRef<HTMLVideoElement>(null);
   const [attempt, setAttempt] = React.useState(0);
   const [state, setState] = React.useState<CameraStreamState>(
@@ -94,28 +95,36 @@ export function PierCameraPlayer({ streamUrl, detail }: PierCameraPlayerProps) {
       signal: abort.signal,
     });
 
-    openObservatoryCameraSocket({
-      url: streamUrl,
-      signal: abort.signal,
-      onEvent: (event) => {
-        if (event.type === "error") {
-          setState(event.code === "connection" ? "error" : "unsupported");
-          return;
-        }
-        if (event.type === "closed") {
-          if (!abort.signal.aborted && event.code !== 1000) setState("error");
-          return;
-        }
-        if (event.type === "ready") {
-          if (event.value.codec !== undefined && !event.value.codec.startsWith("avc1.")) {
-            setState("unsupported");
-            abort.abort();
-          }
-          return;
-        }
-        enqueue(muxer.push(event.value));
-      },
-    });
+    void (async () => {
+      try {
+        const streamUrl = await resolveStreamUrl(abort.signal);
+        if (abort.signal.aborted) return;
+        openObservatoryCameraSocket({
+          url: streamUrl,
+          signal: abort.signal,
+          onEvent: (event) => {
+            if (event.type === "error") {
+              setState(event.code === "connection" ? "error" : "unsupported");
+              return;
+            }
+            if (event.type === "closed") {
+              if (!abort.signal.aborted && event.code !== 1000) setState("error");
+              return;
+            }
+            if (event.type === "ready") {
+              if (event.value.codec !== undefined && !event.value.codec.startsWith("avc1.")) {
+                setState("unsupported");
+                abort.abort();
+              }
+              return;
+            }
+            enqueue(muxer.push(event.value));
+          },
+        });
+      } catch {
+        if (!abort.signal.aborted) setState("error");
+      }
+    })();
 
     return () => {
       abort.abort();
@@ -123,7 +132,7 @@ export function PierCameraPlayer({ streamUrl, detail }: PierCameraPlayerProps) {
       video.load();
       URL.revokeObjectURL(objectUrl);
     };
-  }, [streamUrl, attempt]);
+  }, [resolveStreamUrl, rigId, attempt]);
 
   return (
     <View

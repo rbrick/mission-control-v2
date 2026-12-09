@@ -1,3 +1,4 @@
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -133,13 +134,25 @@ fn open_url_in_browser(url: &str) {
         .spawn();
 }
 
-fn print_client_links(urls: &ConnectUrls, token: &str) {
+fn strip_fragment(url: &str) -> &str {
+    url.split('#').next().unwrap_or(url)
+}
+
+fn print_client_links(urls: &ConnectUrls, token: &str, show_secrets: bool) {
     println!("Open Mission Control (or paste a link into the app) to connect:");
-    println!("  This machine:  {}", urls.local_url);
-    for remote in &urls.remote_urls {
-        println!("  {}:  {}", remote.label, remote.url);
+    if show_secrets {
+        println!("  This machine:  {}", urls.local_url);
+        for remote in &urls.remote_urls {
+            println!("  {}:  {}", remote.label, remote.url);
+        }
+        println!("Client token:    {token}");
+    } else {
+        println!("  This machine:  {}", strip_fragment(&urls.local_url));
+        for remote in &urls.remote_urls {
+            println!("  {}:  {}", remote.label, strip_fragment(&remote.url));
+        }
+        println!("Client token:    [omitted from logs; run `mission-control-server token` in a terminal]");
     }
-    println!("Client token:    {token}");
 }
 
 async fn resolve_default_web_dir() -> Option<PathBuf> {
@@ -180,6 +193,12 @@ async fn wait_for_shutdown_signal() {
 }
 
 async fn run_serve(args: ServeArgs) -> Result<(), String> {
+    if args.host == "0.0.0.0" || args.host == "::" {
+        eprintln!(
+            "Warning: binding plaintext HTTP on {} exposes traffic on the network; prefer 127.0.0.1 or put a TLS proxy in front.",
+            args.host
+        );
+    }
     let base_dir = args.base_dir.unwrap_or_else(default_server_dir);
     let web_dir = match args.web_dir {
         Some(dir) => Some(std::path::absolute(&dir).unwrap_or(dir)),
@@ -204,7 +223,7 @@ async fn run_serve(args: ServeArgs) -> Result<(), String> {
         (None, false) => println!("Serving web app from: embedded binary"),
         (None, true) => println!("No web app found; clients can still connect from the mobile or desktop app."),
     }
-    print_client_links(&hosted.links, &hosted.token);
+    print_client_links(&hosted.links, &hosted.token, std::io::stdout().is_terminal());
     println!(
         "Rig PCs paired:  {} (pair more from the app under Rigs, or with `mission-control-server add-node <link>`)",
         hosted.node_count
@@ -226,7 +245,7 @@ async fn run_cli() -> Result<(), String> {
             let base_dir = args.base_dir.unwrap_or_else(default_server_dir);
             let config = load_server_config(&base_dir).await?;
             let urls = build_connect_urls(args.port, &args.host, &config.token);
-            print_client_links(&urls, &config.token);
+            print_client_links(&urls, &config.token, std::io::stdout().is_terminal());
             if args.open {
                 open_url_in_browser(&urls.local_url);
             }

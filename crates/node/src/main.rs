@@ -1,6 +1,7 @@
 #[cfg(windows)]
 mod desktop;
 
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -197,13 +198,25 @@ fn print_discovery_human(report: &ObservatoryDiscoveryReport) {
     }
 }
 
-fn print_connect_urls(urls: &ConnectUrls, token: &str) {
+fn strip_fragment(url: &str) -> &str {
+    url.split('#').next().unwrap_or(url)
+}
+
+fn print_connect_urls(urls: &ConnectUrls, token: &str, show_secrets: bool) {
     println!("Pair this rig PC with your Mission Control server (Rigs -> Pair rig PC) using one of:");
-    println!("  This machine:  {}", urls.local_url);
-    for remote in &urls.remote_urls {
-        println!("  {}:  {}", remote.label, remote.url);
+    if show_secrets {
+        println!("  This machine:  {}", urls.local_url);
+        for remote in &urls.remote_urls {
+            println!("  {}:  {}", remote.label, remote.url);
+        }
+        println!("Bearer token:    {token}");
+    } else {
+        println!("  This machine:  {}", strip_fragment(&urls.local_url));
+        for remote in &urls.remote_urls {
+            println!("  {}:  {}", remote.label, strip_fragment(&remote.url));
+        }
+        println!("Bearer token:    [omitted from logs; run `mission-control-node pair` in a terminal or open http://127.0.0.1:3790/pair locally]");
     }
-    println!("Bearer token:    {token}");
 }
 
 async fn wait_for_shutdown_signal() {
@@ -233,8 +246,14 @@ struct RunningNode {
     started: StartedNodeServer,
 }
 
-/// Starts the node and prints how to pair it (to the console, or the log in tray mode).
-async fn start_node(args: &ServeArgs) -> Result<RunningNode, String> {
+/// Starts the node and prints how to pair it (omitting credentials from log files).
+async fn start_node(args: &ServeArgs, show_secrets: bool) -> Result<RunningNode, String> {
+    if args.host == "0.0.0.0" || args.host == "::" {
+        eprintln!(
+            "Warning: binding plaintext HTTP on {} exposes rig traffic on the network; prefer 127.0.0.1 or put a TLS proxy in front.",
+            args.host
+        );
+    }
     let base_dir = args.base_dir.clone().unwrap_or_else(default_node_dir);
     let mut config = load_node_config(&base_dir).await?;
     let rig = Arc::new(RigService::new(base_dir.clone(), None));
@@ -266,7 +285,7 @@ async fn start_node(args: &ServeArgs) -> Result<RunningNode, String> {
         started.url,
         base_dir.display()
     );
-    print_connect_urls(&urls, &config.token);
+    print_connect_urls(&urls, &config.token, show_secrets);
 
     if !first_boot_added.is_empty() {
         let joined: Vec<String> = first_boot_added.iter().map(format_rig_summary).collect();
@@ -291,7 +310,8 @@ async fn start_node(args: &ServeArgs) -> Result<RunningNode, String> {
 }
 
 async fn run_serve(args: ServeArgs) -> Result<(), String> {
-    let RunningNode { rig, mut started, .. } = start_node(&args).await?;
+    let show_secrets = std::io::stdout().is_terminal();
+    let RunningNode { rig, mut started, .. } = start_node(&args, show_secrets).await?;
     wait_for_shutdown_signal().await;
     started.close().await;
     rig.dispose().await;
@@ -306,7 +326,7 @@ async fn run_tray(args: ServeArgs) -> Result<(), String> {
     let base_dir = args.base_dir.clone().unwrap_or_else(default_node_dir);
     tokio::fs::create_dir_all(&base_dir).await.map_err(|e| e.to_string())?;
     let _ = desktop::redirect_output(&base_dir.join("node.log"));
-    let RunningNode { base_dir, rig, mut started } = start_node(&args).await?;
+    let RunningNode { base_dir, rig, mut started } = start_node(&args, false).await?;
     let pid_file = base_dir.join(desktop::PID_FILE);
     let _ = tokio::fs::write(&pid_file, std::process::id().to_string()).await;
 
@@ -457,14 +477,14 @@ async fn run_cli() -> Result<(), String> {
                 );
             }
             println!();
-            print_connect_urls(&urls, &config.token);
+            print_connect_urls(&urls, &config.token, std::io::stdout().is_terminal());
             Ok(())
         }
         Commands::Pair(args) => {
             let base_dir = args.base_dir.unwrap_or_else(default_node_dir);
             let config = load_node_config(&base_dir).await?;
             let urls = build_connect_urls(args.port, &args.host, &config.token);
-            print_connect_urls(&urls, &config.token);
+            print_connect_urls(&urls, &config.token, std::io::stdout().is_terminal());
             Ok(())
         }
         Commands::Token(args) => {

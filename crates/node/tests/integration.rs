@@ -283,22 +283,20 @@ async fn serves_multi_provider_rigs_mcp_and_ws_auth() {
     let client = reqwest::Client::new();
     let auth_header = format!("Bearer {}", config.token);
 
-    // 1. CORS preflight & landing page
+    // 1. CORS preflight (no wildcard), landing page, and unauth/auth /health
     let preflight = client
         .request(
             reqwest::Method::OPTIONS,
             format!("{}/api/observatory/status", started.url),
         )
+        .header("origin", "https://evil.example")
         .send()
         .await
         .unwrap();
     assert_eq!(preflight.status(), StatusCode::NO_CONTENT);
-    assert_eq!(
-        preflight
-            .headers()
-            .get("access-control-allow-origin")
-            .unwrap(),
-        "*"
+    assert!(
+        preflight.headers().get("access-control-allow-origin").is_none(),
+        "unknown origin must never receive wildcard CORS"
     );
 
     let index_res = client.get(format!("{}/", started.url)).send().await.unwrap();
@@ -315,6 +313,17 @@ async fn serves_multi_provider_rigs_mcp_and_ws_auth() {
         .unwrap();
     assert_eq!(health_res["ok"], true);
     assert_eq!(health_res["role"], "node");
+    assert!(health_res.get("rigs").is_none(), "unauthenticated /health hides rigs");
+
+    let query_token_denied = client
+        .get(format!(
+            "{}/api/observatory/status?token={}",
+            started.url, config.token
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(query_token_denied.status(), StatusCode::UNAUTHORIZED);
 
     // Pairing page: local browsers only, no CORS, and it notices the server checking in.
     let pair_page = client.get(format!("{}/pair", started.url)).send().await.unwrap();
@@ -369,12 +378,16 @@ async fn serves_multi_provider_rigs_mcp_and_ws_auth() {
         .await
         .unwrap();
     assert_eq!(forged_rescan.status(), StatusCode::FORBIDDEN);
-    client
+    let auth_health: Value = client
         .get(format!("{}/health", started.url))
         .header("authorization", &auth_header)
         .send()
         .await
+        .unwrap()
+        .json()
+        .await
         .unwrap();
+    assert!(auth_health["rigs"].is_array(), "authenticated /health includes rigs");
     assert!(started.activity.last_contact().is_some(), "a server's tokened health check counts as contact");
     let pair_state: Value = client
         .get(format!("{}/pair/state", started.url))
@@ -730,7 +743,7 @@ async fn serves_multi_provider_rigs_mcp_and_ws_auth() {
     assert_eq!(updated_session["session"]["exposureSec"], 180);
     assert_eq!(updated_session["session"]["ditherEvery"], 5);
 
-    // 7. WebSocket camera rejects unauthenticated connections with 401
+    // 7. WebSocket camera rejects unauthenticated & query-token connections, and enforces single-use wsTickets
     let ws_err = tokio_tungstenite::connect_async(format!(
         "ws://127.0.0.1:{}/ws/observatory/camera",
         started.port
@@ -742,6 +755,59 @@ async fn serves_multi_provider_rigs_mcp_and_ws_auth() {
             assert_eq!(resp.status().as_u16(), 401);
         }
         other => panic!("Expected HTTP 401 on WS handshake, got: {other:?}"),
+    }
+
+    let query_ws_err = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:{}/ws/observatory/camera?token={}",
+        started.port, config.token
+    ))
+    .await
+    .expect_err("query ?token= on WS must fail");
+    match query_ws_err {
+        tokio_tungstenite::tungstenite::Error::Http(resp) => {
+            assert_eq!(resp.status().as_u16(), 401);
+        }
+        other => panic!("Expected HTTP 401 on WS ?token=, got: {other:?}"),
+    }
+
+    let ticket_res: Value = client
+        .post(format!("{}/api/observatory/ws-ticket", started.url))
+        .header("authorization", &auth_header)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let ticket = ticket_res["ticket"].as_str().unwrap();
+
+    // Ticket succeeds once and closes 4503 (no camera configured), then is rejected on replay.
+    let (mut socket, _) = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:{}/ws/observatory/camera?wsTicket={ticket}",
+        started.port
+    ))
+    .await
+    .unwrap();
+    use futures_util::StreamExt;
+    match socket.next().await {
+        Some(Ok(tokio_tungstenite::tungstenite::Message::Close(Some(frame)))) => {
+            assert_eq!(u16::from(frame.code), 4503);
+        }
+        other => panic!("expected 4503 camera close, got {other:?}"),
+    }
+    let replay_err = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:{}/ws/observatory/camera?wsTicket={ticket}",
+        started.port
+    ))
+    .await
+    .expect_err("reused wsTicket must fail");
+    match replay_err {
+        tokio_tungstenite::tungstenite::Error::Http(resp) => {
+            assert_eq!(resp.status().as_u16(), 401);
+        }
+        other => panic!("Expected HTTP 401 on replayed wsTicket, got: {other:?}"),
     }
 
     started.close().await;

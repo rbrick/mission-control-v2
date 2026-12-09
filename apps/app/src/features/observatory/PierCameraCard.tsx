@@ -29,9 +29,15 @@ export function PierCameraCard({
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
 
-  if (pierCamera.state === "notConfigured" || !client) return null;
+  const resolveStreamUrl = React.useCallback(
+    async (signal: AbortSignal) => {
+      if (!client) throw new Error("Client unavailable");
+      return client.createCameraStreamUrl(activeRigId, signal);
+    },
+    [client, activeRigId],
+  );
 
-  const streamUrl = client.cameraStreamUrl(activeRigId);
+  if (pierCamera.state === "notConfigured" || !client) return null;
 
   const runServerAction = async (action: ObservatoryCameraServerAction) => {
     setBusy(true);
@@ -125,7 +131,11 @@ export function PierCameraCard({
         ) : null}
 
         {watching ? (
-          <PierCameraPlayer streamUrl={streamUrl} detail={pierCamera.detail} />
+          <PierCameraPlayer
+            resolveStreamUrl={resolveStreamUrl}
+            rigId={activeRigId}
+            detail={pierCamera.detail}
+          />
         ) : (
           <View className="rounded-lg border border-border bg-muted/40 px-3 py-2.5">
             <Text className="text-xs text-muted-foreground">

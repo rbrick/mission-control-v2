@@ -128,7 +128,10 @@ export interface MissionControlClient {
   readonly patchConfig: (
     patch: Partial<Omit<ObservatorySettings, "defaultRigId">> & { readonly defaultRigId?: string | null },
   ) => Promise<{ readonly observatory: ObservatorySettings }>;
-  readonly cameraStreamUrl: (rigId?: string) => string;
+  readonly issueCameraStreamTicket: (
+    signal?: AbortSignal,
+  ) => Promise<{ readonly ticket: string; readonly expiresInMs: number }>;
+  readonly createCameraStreamUrl: (rigId?: string, signal?: AbortSignal) => Promise<string>;
 }
 
 function createRequester(options: MissionControlClientOptions) {
@@ -294,8 +297,16 @@ export function createMissionControlClient(
       requestJson("PATCH", "/api/observatory/config", {
         body: { observatory: patch },
       }),
-    cameraStreamUrl: (rigId) =>
-      observatoryCameraStreamUrl({ baseUrl, token: options.token, rigId }),
+    issueCameraStreamTicket: (signal) =>
+      requestJson("POST", "/api/observatory/ws-ticket", { signal }),
+    createCameraStreamUrl: async (rigId, signal) => {
+      const { ticket } = await requestJson<{ readonly ticket: string }>(
+        "POST",
+        "/api/observatory/ws-ticket",
+        { signal },
+      );
+      return observatoryCameraStreamUrl({ baseUrl, wsTicket: ticket, rigId });
+    },
   };
 }
 

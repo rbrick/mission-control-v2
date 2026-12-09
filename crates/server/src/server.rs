@@ -22,7 +22,8 @@ use tokio::task::JoinHandle;
 
 use mission_control_node::config::is_valid_bearer_token;
 use mission_control_node::http::{
-    cors_middleware, json_error, json_ok, parse_json_body, parse_json_value_or_empty,
+    cors_middleware_with_policy, json_error, json_ok, parse_json_body,
+    parse_json_value_or_empty, CorsPolicy, WsTicketStore,
 };
 use mission_control_node::types::{AgentPromptRequest, AgentProviderKind};
 
@@ -66,8 +67,15 @@ struct AppState {
     fleet: Arc<Fleet>,
     agents: Option<Arc<AgentService>>,
     mcp_internal_token: Option<String>,
+    ws_tickets: WsTicketStore,
     web_dir: Option<PathBuf>,
     embedded_web: bool,
+}
+
+fn is_node_camera_ws_path(path: &str) -> bool {
+    path.strip_prefix("/api/nodes/")
+        .and_then(|rest| rest.strip_suffix("/ws/observatory/camera"))
+        .is_some_and(|node_id| !node_id.is_empty() && !node_id.contains('/'))
 }
 
 async fn is_authorized(
@@ -76,6 +84,9 @@ async fn is_authorized(
     headers: &HeaderMap,
     params: &HashMap<String, String>,
 ) -> bool {
+    if params.contains_key("token") {
+        return false;
+    }
     let auth_header = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
     if path == "/mcp" {
         if let Some(mcp_token) = state.mcp_internal_token.as_deref() {
@@ -85,11 +96,14 @@ async fn is_authorized(
         }
     }
     let token = state.fleet.token().await;
-    let query_token = params
-        .get("token")
-        .or_else(|| params.get("wsTicket"))
-        .map(String::as_str);
-    is_valid_bearer_token(&token, auth_header) || is_valid_bearer_token(&token, query_token)
+    if is_valid_bearer_token(&token, auth_header) {
+        return true;
+    }
+    is_ws_upgrade(headers)
+        && is_node_camera_ws_path(path)
+        && params
+            .get("wsTicket")
+            .is_some_and(|ticket| state.ws_tickets.consume(ticket))
 }
 
 async fn require_auth_middleware(
@@ -137,6 +151,17 @@ async fn forget_node_handler(State(state): State<AppState>, AxumPath(id): AxumPa
         Ok(false) => json_error(StatusCode::NOT_FOUND, "not_found", "No paired rig PC has that id."),
         Err(detail) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", detail),
     }
+}
+
+async fn node_ws_ticket_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if state.fleet.node(&id).await.is_none() {
+        return json_error(StatusCode::NOT_FOUND, "not_found", "No paired rig PC has that id.");
+    }
+    let ticket = state.ws_tickets.issue();
+    json_ok(json!({ "ticket": ticket, "expiresInMs": 30_000 }))
 }
 
 /// Everything under `/api/nodes/{id}/` is the node's own API, relayed with the node's token.
@@ -488,6 +513,7 @@ pub async fn start_server(opts: ServerOptions) -> Result<StartedServer, String> 
         fleet: opts.fleet,
         agents: opts.agents,
         mcp_internal_token: opts.mcp_internal_token,
+        ws_tickets: WsTicketStore::new(),
         web_dir: opts.web_dir,
         embedded_web: !crate::EMBEDDED_WEB_ASSETS.is_empty(),
     };
@@ -495,6 +521,7 @@ pub async fn start_server(opts: ServerOptions) -> Result<StartedServer, String> 
     let protected = Router::new()
         .route("/api/nodes", get(nodes_handler).post(pair_node_handler))
         .route("/api/nodes/{id}", delete(forget_node_handler))
+        .route("/api/nodes/{id}/api/observatory/ws-ticket", post(node_ws_ticket_handler))
         .route("/api/nodes/{id}/{*path}", any(relay_handler))
         .route("/api/agents/providers", get(agents_providers_handler))
         .route("/api/agents/providers/{provider}/models", get(agents_models_handler))
@@ -509,12 +536,13 @@ pub async fn start_server(opts: ServerOptions) -> Result<StartedServer, String> 
         .route("/mcp", post(mcp_handler))
         .layer(middleware::from_fn_with_state(state.clone(), require_auth_middleware));
 
+    let cors_policy = CorsPolicy::from_env(cfg!(debug_assertions));
     let app = Router::new()
         .route("/health", get(health_handler))
         .merge(protected)
         .fallback(fallback_handler)
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
-        .layer(middleware::from_fn(cors_middleware))
+        .layer(middleware::from_fn_with_state(cors_policy, cors_middleware_with_policy))
         .with_state(state);
 
     let host = if opts.host.contains(':') && !opts.host.starts_with('[') {

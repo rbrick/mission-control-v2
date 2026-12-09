@@ -9,14 +9,14 @@ class FakeSocket extends EventTarget {
 }
 
 describe("observatory camera client", () => {
-  it("builds direct stream URLs with bearer token and rig id", () => {
+  it("builds direct stream URLs with short-lived wsTicket and rig id", () => {
     expect(
       observatoryCameraStreamUrl({
         baseUrl: "https://observatory.example",
-        token: "secret-token",
+        wsTicket: "ticket-123",
         rigId: "indi-1",
       }),
-    ).toBe("wss://observatory.example/ws/observatory/camera?token=secret-token&rig=indi-1");
+    ).toBe("wss://observatory.example/ws/observatory/camera?wsTicket=ticket-123&rig=indi-1");
   });
 
   it("decodes metadata and binary frames", () => {

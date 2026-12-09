@@ -21,7 +21,7 @@ interface EncodedSegment {
   readonly b64: string;
 }
 
-export function PierCameraPlayer({ streamUrl, detail }: PierCameraPlayerProps) {
+export function PierCameraPlayer({ resolveStreamUrl, rigId, detail }: PierCameraPlayerProps) {
   const webViewRef = React.useRef<WebView<object> | null>(null);
   const webViewReadyRef = React.useRef(false);
   const lastInitRef = React.useRef<EncodedSegment | null>(null);
@@ -59,25 +59,33 @@ export function PierCameraPlayer({ streamUrl, detail }: PierCameraPlayerProps) {
       }
     };
 
-    openObservatoryCameraSocket({
-      url: streamUrl,
-      signal: abort.signal,
-      onEvent: (event) => {
+    void (async () => {
+      try {
+        const streamUrl = await resolveStreamUrl(abort.signal);
         if (abort.signal.aborted) return;
-        if (event.type === "error") {
-          setState(event.code === "connection" ? "error" : "unsupported");
-        } else if (event.type === "closed") {
-          if (event.code !== 1000) setState("error");
-        } else if (event.type === "frame") {
-          pushOutputs(muxer.push(event.value));
-        }
-      },
-    });
+        openObservatoryCameraSocket({
+          url: streamUrl,
+          signal: abort.signal,
+          onEvent: (event) => {
+            if (abort.signal.aborted) return;
+            if (event.type === "error") {
+              setState(event.code === "connection" ? "error" : "unsupported");
+            } else if (event.type === "closed") {
+              if (event.code !== 1000) setState("error");
+            } else if (event.type === "frame") {
+              pushOutputs(muxer.push(event.value));
+            }
+          },
+        });
+      } catch {
+        if (!abort.signal.aborted) setState("error");
+      }
+    })();
 
     return () => {
       abort.abort();
     };
-  }, [streamUrl, attempt]);
+  }, [resolveStreamUrl, rigId, attempt]);
 
   const handleWebViewMessage = (event: WebViewMessageEvent) => {
     const message = parsePierCameraMessage(event.nativeEvent.data);
@@ -100,7 +108,7 @@ export function PierCameraPlayer({ streamUrl, detail }: PierCameraPlayerProps) {
       style={{ height: 240 }}
     >
       <WebView<object>
-        key={`${streamUrl}:${attempt}`}
+        key={`${rigId ?? "default"}:${attempt}`}
         ref={webViewRef}
         source={{ html, baseUrl: PIER_CAMERA_BASE_URL }}
         originWhitelist={["*"]}

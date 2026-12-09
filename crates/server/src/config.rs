@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use mission_control_node::config::generate_node_token;
 use serde::{Deserialize, Serialize};
 use tokio::fs;
+use tokio::io::AsyncWriteExt;
+use uuid::Uuid;
 
 /// A rig node this server controls. Its token never leaves the server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,7 +38,7 @@ pub fn default_server_dir() -> PathBuf {
         .join(".mission-control-server")
 }
 
-fn config_path(base_dir: &Path) -> PathBuf {
+pub fn config_path(base_dir: &Path) -> PathBuf {
     base_dir.join("server.json")
 }
 
@@ -61,17 +63,20 @@ pub async fn save_server_config(base_dir: &Path, config: &ServerConfig) -> Resul
         .await
         .map_err(|e| format!("Could not create {}: {e}", base_dir.display()))?;
     let path = config_path(base_dir);
-    let staged = path.with_extension(format!("{}.tmp", std::process::id()));
+    let staged = base_dir.join(format!(".server.{}.{}.tmp", std::process::id(), Uuid::new_v4().simple()));
     let mut text = serde_json::to_string_pretty(config).map_err(|e| e.to_string())?;
     text.push('\n');
-    fs::write(&staged, text)
-        .await
-        .map_err(|e| format!("Could not write {}: {e}", staged.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o600)).await;
+    let write_res: std::io::Result<()> = async {
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        opts.mode(0o600);
+        let mut file = opts.open(&staged).await?;
+        file.write_all(text.as_bytes()).await?;
+        file.flush().await
     }
+    .await;
+    write_res.map_err(|e| format!("Could not write {}: {e}", staged.display()))?;
     fs::rename(&staged, &path)
         .await
         .map_err(|e| format!("Could not save {}: {e}", path.display()))

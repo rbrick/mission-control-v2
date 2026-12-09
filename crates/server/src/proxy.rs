@@ -5,11 +5,13 @@ use std::collections::HashMap;
 
 use axum::body::{Body, Bytes};
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
-use axum::http::{header, HeaderMap, Method, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures_util::{SinkExt, StreamExt};
 use mission_control_node::http::json_error;
-use tokio_tungstenite::tungstenite::{self, protocol::frame::coding::CloseCode};
+use tokio_tungstenite::tungstenite::{
+    self, client::IntoClientRequest, protocol::frame::coding::CloseCode,
+};
 
 use crate::config::PairedNode;
 
@@ -157,10 +159,15 @@ pub async fn forward_ws(
     else {
         return unreachable(node, "invalid node URL");
     };
-    url.query_pairs_mut()
-        .extend_pairs(node_query(params))
-        .append_pair("token", &node.token);
-    let upstream = match tokio_tungstenite::connect_async(url.as_str()).await {
+    url.query_pairs_mut().extend_pairs(node_query(params));
+    let Ok(mut ws_req) = url.as_str().into_client_request() else {
+        return unreachable(node, "invalid node WebSocket request");
+    };
+    let Ok(auth_header) = HeaderValue::from_str(&format!("Bearer {}", node.token)) else {
+        return unreachable(node, "invalid node token header");
+    };
+    ws_req.headers_mut().insert(header::AUTHORIZATION, auth_header);
+    let upstream = match tokio_tungstenite::connect_async(ws_req).await {
         Ok((stream, _)) => stream,
         Err(tungstenite::Error::Http(res)) => {
             let status = StatusCode::from_u16(res.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);

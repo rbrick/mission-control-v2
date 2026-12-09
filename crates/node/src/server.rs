@@ -21,7 +21,7 @@ use crate::config::is_valid_bearer_token;
 use crate::drivers::MountAction;
 use crate::http::{
     cors_middleware, driver_error_response, json_error, json_ok, parse_json_body,
-    parse_json_value_or_empty,
+    parse_json_value_or_empty, WsTicketStore,
 };
 use crate::mcp::handle_mcp_request;
 use crate::pairing::{pairing_router, NodeActivity, PairingState, PAIRING_PATH};
@@ -67,6 +67,7 @@ impl StartedNodeServer {
 struct AppState {
     rig: Arc<RigService>,
     activity: Arc<NodeActivity>,
+    ws_tickets: WsTicketStore,
 }
 
 fn peer_ip<B>(req: &Request<B>) -> Option<std::net::IpAddr> {
@@ -75,11 +76,14 @@ fn peer_ip<B>(req: &Request<B>) -> Option<std::net::IpAddr> {
         .map(|ConnectInfo(addr)| addr.ip())
 }
 
-async fn is_authorized(
-    state: &AppState,
-    headers: &HeaderMap,
-    params: &HashMap<String, String>,
-) -> Result<bool, Response> {
+fn is_ws_upgrade_headers(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::UPGRADE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
+}
+
+async fn is_http_authorized(state: &AppState, headers: &HeaderMap) -> Result<bool, Response> {
     let config = state
         .rig
         .get_config()
@@ -88,12 +92,7 @@ async fn is_authorized(
     let auth_header = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok());
-    let query_token = params
-        .get("token")
-        .or_else(|| params.get("wsTicket"))
-        .map(String::as_str);
-    Ok(is_valid_bearer_token(&config.token, auth_header)
-        || is_valid_bearer_token(&config.token, query_token))
+    Ok(is_valid_bearer_token(&config.token, auth_header))
 }
 
 fn rig_id_param(params: &HashMap<String, String>) -> Option<&str> {
@@ -109,36 +108,56 @@ async fn require_auth_middleware(
     req: Request<Body>,
     next: Next,
 ) -> Response {
-    match is_authorized(&state, req.headers(), &params).await {
-        Ok(true) => {
-            if let Some(ip) = peer_ip(&req) {
-                state.activity.record(ip);
-            }
-            next.run(req).await
-        }
-        Ok(false) => json_error(
+    if params.contains_key("token") {
+        return json_error(
             StatusCode::UNAUTHORIZED,
             "unauthorized",
-            "Valid bearer token required.",
-        ),
-        Err(resp) => resp,
+            "Query-string tokens are disabled; use Authorization: Bearer or a wsTicket.",
+        );
     }
-}
+    let http_ok = match is_http_authorized(&state, req.headers()).await {
+        Ok(ok) => ok,
+        Err(resp) => return resp,
+    };
+    let ws_ok = !http_ok
+        && req.uri().path() == OBSERVATORY_CAMERA_STREAM_PATH
+        && is_ws_upgrade_headers(req.headers())
+        && params
+            .get("wsTicket")
+            .is_some_and(|ticket| state.ws_tickets.consume(ticket));
 
-/// Open to anyone; a Mission Control server sends its token so the node knows it is paired.
-async fn health_handler(State(state): State<AppState>, req: Request<Body>) -> Response {
-    let params = HashMap::new();
-    if matches!(is_authorized(&state, req.headers(), &params).await, Ok(true)) {
+    if http_ok || ws_ok {
         if let Some(ip) = peer_ip(&req) {
             state.activity.record(ip);
         }
+        next.run(req).await
+    } else {
+        json_error(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "Valid bearer token required.",
+        )
     }
-    let rigs = state.rig.list_rigs().await;
+}
+
+/// Unauthenticated callers only receive liveness; rig inventory requires a valid bearer token.
+async fn health_handler(State(state): State<AppState>, req: Request<Body>) -> Response {
+    if matches!(is_http_authorized(&state, req.headers()).await, Ok(true)) {
+        if let Some(ip) = peer_ip(&req) {
+            state.activity.record(ip);
+        }
+        let rigs = state.rig.list_rigs().await;
+        return json_ok(json!({
+            "ok": true,
+            "version": NODE_VERSION,
+            "role": "node",
+            "rigs": rigs,
+        }));
+    }
     json_ok(json!({
         "ok": true,
         "version": NODE_VERSION,
         "role": "node",
-        "rigs": rigs,
     }))
 }
 
@@ -178,7 +197,15 @@ async fn fallback_handler(
             .into_response();
     }
 
-    match is_authorized(&state, &headers, &params).await {
+    if params.contains_key("token") {
+        return json_error(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "Query-string tokens are disabled; use Authorization: Bearer.",
+        );
+    }
+
+    match is_http_authorized(&state, &headers).await {
         Ok(true) => json_error(
             StatusCode::NOT_FOUND,
             "not_found",
@@ -538,6 +565,11 @@ async fn mcp_handler(State(state): State<AppState>, body: Bytes) -> Response {
     }
 }
 
+async fn ws_ticket_handler(State(state): State<AppState>) -> Response {
+    let ticket = state.ws_tickets.issue();
+    json_ok(json!({ "ticket": ticket, "expiresInMs": 30_000 }))
+}
+
 async fn camera_ws_handler(
     State(state): State<AppState>,
     ws: WebSocketUpgrade,
@@ -649,6 +681,7 @@ pub async fn start_node_http_server(opts: ServerOptions) -> Result<StartedNodeSe
     let state = AppState {
         rig: opts.rig,
         activity: Arc::clone(&activity),
+        ws_tickets: WsTicketStore::new(),
     };
 
     let protected = Router::new()
@@ -669,6 +702,7 @@ pub async fn start_node_http_server(opts: ServerOptions) -> Result<StartedNodeSe
         .route("/api/observatory/mount", post(mount_handler))
         .route("/api/observatory/equipment", post(equipment_handler))
         .route("/api/observatory/camera-server", post(camera_server_handler))
+        .route("/api/observatory/ws-ticket", post(ws_ticket_handler))
         .route(
             "/api/observatory/config",
             get(get_config_handler)

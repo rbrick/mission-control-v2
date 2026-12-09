@@ -1,7 +1,7 @@
 //! The rig nodes this server has paired: pairing, forgetting, and what each one reports.
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use futures_util::future::join_all;
 use mission_control_node::types::ObservatoryRigSummary;
@@ -9,7 +9,26 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
-use crate::config::{save_server_config, PairedNode, ServerConfig};
+use crate::config::{config_path, load_server_config, save_server_config, PairedNode, ServerConfig};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ConfigStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+fn stamp_from_metadata(meta: &std::fs::Metadata) -> ConfigStamp {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    ConfigStamp {
+        modified: meta.modified().ok(),
+        len: meta.len(),
+        #[cfg(unix)]
+        ino: meta.ino(),
+    }
+}
 
 const NODE_TIMEOUT: Duration = Duration::from_secs(4);
 
@@ -39,6 +58,7 @@ struct NodeHealth {
 pub struct Fleet {
     base_dir: PathBuf,
     config: RwLock<ServerConfig>,
+    cached_stamp: RwLock<Option<ConfigStamp>>,
     http: reqwest::Client,
 }
 
@@ -78,9 +98,13 @@ impl Fleet {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("fleet http client");
+        let stamp = std::fs::metadata(config_path(&base_dir))
+            .ok()
+            .map(|m| stamp_from_metadata(&m));
         Self {
             base_dir,
             config: RwLock::new(config),
+            cached_stamp: RwLock::new(stamp),
             http,
         }
     }
@@ -89,7 +113,34 @@ impl Fleet {
         &self.http
     }
 
+    async fn refresh_if_changed(&self) {
+        let path = config_path(&self.base_dir);
+        let Ok(meta) = tokio::fs::metadata(&path).await else {
+            return;
+        };
+        let next_stamp = stamp_from_metadata(&meta);
+        let matches = self
+            .cached_stamp
+            .read()
+            .await
+            .as_ref()
+            .is_some_and(|cached| *cached == next_stamp);
+        if matches {
+            return;
+        }
+        if let Ok(fresh) = load_server_config(&self.base_dir).await {
+            let latest_stamp = tokio::fs::metadata(&path)
+                .await
+                .ok()
+                .map(|m| stamp_from_metadata(&m))
+                .unwrap_or(next_stamp);
+            *self.config.write().await = fresh;
+            *self.cached_stamp.write().await = Some(latest_stamp);
+        }
+    }
+
     pub async fn token(&self) -> String {
+        self.refresh_if_changed().await;
         self.config.read().await.token.clone()
     }
 
@@ -187,6 +238,11 @@ impl Fleet {
             }
         };
         save_server_config(&self.base_dir, &config).await?;
+        let new_stamp = tokio::fs::metadata(config_path(&self.base_dir))
+            .await
+            .ok()
+            .map(|m| stamp_from_metadata(&m));
+        *self.cached_stamp.write().await = new_stamp;
         drop(config);
         Ok(NodeView {
             id: node.id,
@@ -206,6 +262,11 @@ impl Fleet {
             return Ok(false);
         }
         save_server_config(&self.base_dir, &config).await?;
+        let new_stamp = tokio::fs::metadata(config_path(&self.base_dir))
+            .await
+            .ok()
+            .map(|m| stamp_from_metadata(&m));
+        *self.cached_stamp.write().await = new_stamp;
         Ok(true)
     }
 }
