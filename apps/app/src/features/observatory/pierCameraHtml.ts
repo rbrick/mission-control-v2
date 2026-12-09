@@ -96,11 +96,13 @@ export function buildPierCameraHtml(backgroundHex = "#09090b"): string {
   var MAX_LATENCY_SEC = 1;
   var KEEP_BEHIND_SEC = 10;
   var MAX_QUEUED_SEGMENTS = 90;
+  var MIN_SEEK_INTERVAL_MS = 1000;
   var video = document.getElementById("v");
   var queue = [];
   var mediaSource = null;
   var sourceBuffer = null;
   var waitForKeyframe = false;
+  var lastSeekAt = 0;
 
   var decodeBase64 = function (b64) {
     var bin = atob(b64);
@@ -147,7 +149,16 @@ export function buildPierCameraHtml(backgroundHex = "#09090b"): string {
     var buffered = sourceBuffer.buffered;
     if (buffered.length > 0) {
       var end = buffered.end(buffered.length - 1);
-      if (end - video.currentTime > MAX_LATENCY_SEC) video.currentTime = end - 0.1;
+      var now = Date.now();
+      if (
+        video.readyState >= 2 &&
+        !video.seeking &&
+        end - video.currentTime > MAX_LATENCY_SEC &&
+        now - lastSeekAt >= MIN_SEEK_INTERVAL_MS
+      ) {
+        lastSeekAt = now;
+        video.currentTime = Math.max(buffered.start(buffered.length - 1), end - 0.1);
+      }
       if (video.currentTime - buffered.start(0) > KEEP_BEHIND_SEC * 2) {
         sourceBuffer.remove(buffered.start(0), video.currentTime - KEEP_BEHIND_SEC);
         return;

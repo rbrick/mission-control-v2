@@ -17,6 +17,7 @@ export interface PierCameraPlayerProps {
 const MAX_LATENCY_SEC = 1;
 const KEEP_BEHIND_SEC = 10;
 const MAX_QUEUED_SEGMENTS = 90;
+const MIN_SEEK_INTERVAL_MS = 1000;
 
 const MediaSourceType: typeof MediaSource | undefined =
   (globalThis as { ManagedMediaSource?: typeof MediaSource }).ManagedMediaSource ??
@@ -42,35 +43,63 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail }: PierCamera
     const queue: Fmp4Output[] = [];
     let sourceBuffer: SourceBuffer | undefined;
     let waitForKeyframe = false;
+    let lastSeekAt = 0;
+
+    const failStream = () => {
+      if (abort.signal.aborted) return;
+      setState("error");
+      abort.abort();
+    };
 
     const pump = () => {
       if (abort.signal.aborted || mediaSource.readyState !== "open") return;
       if (sourceBuffer === undefined) {
-        const init = queue.find((output) => output.type === "init");
-        if (init?.type !== "init") return;
+        const initIndex = queue.findIndex((output) => output.type === "init");
+        if (initIndex < 0) return;
+        const init = queue[initIndex]!;
+        if (init.type !== "init") return;
+        if (initIndex > 0) queue.splice(0, initIndex);
         const mime = `video/mp4; codecs="${init.codec}"`;
         if (!MediaSourceType.isTypeSupported(mime)) {
           setState("unsupported");
           abort.abort();
           return;
         }
-        sourceBuffer = mediaSource.addSourceBuffer(mime);
-        sourceBuffer.mode = "segments";
-        sourceBuffer.addEventListener("updateend", pump, { signal: abort.signal });
-        sourceBuffer.addEventListener("error", () => setState("error"), { signal: abort.signal });
-      }
-      if (sourceBuffer.updating) return;
-      const { buffered } = sourceBuffer;
-      if (buffered.length > 0) {
-        const end = buffered.end(buffered.length - 1);
-        if (end - video.currentTime > MAX_LATENCY_SEC) video.currentTime = end - 0.1;
-        if (video.currentTime - buffered.start(0) > KEEP_BEHIND_SEC * 2) {
-          sourceBuffer.remove(buffered.start(0), video.currentTime - KEEP_BEHIND_SEC);
+        try {
+          sourceBuffer = mediaSource.addSourceBuffer(mime);
+          sourceBuffer.mode = "segments";
+          sourceBuffer.addEventListener("updateend", pump, { signal: abort.signal });
+          sourceBuffer.addEventListener("error", failStream, { signal: abort.signal });
+        } catch {
+          failStream();
           return;
         }
       }
-      const next = queue.shift();
-      if (next !== undefined) sourceBuffer.appendBuffer(next.data);
+      if (sourceBuffer.updating) return;
+      try {
+        const { buffered } = sourceBuffer;
+        if (buffered.length > 0) {
+          const end = buffered.end(buffered.length - 1);
+          const now = Date.now();
+          if (
+            video.readyState >= 2 &&
+            !video.seeking &&
+            end - video.currentTime > MAX_LATENCY_SEC &&
+            now - lastSeekAt >= MIN_SEEK_INTERVAL_MS
+          ) {
+            lastSeekAt = now;
+            video.currentTime = Math.max(buffered.start(buffered.length - 1), end - 0.1);
+          }
+          if (video.currentTime - buffered.start(0) > KEEP_BEHIND_SEC * 2) {
+            sourceBuffer.remove(buffered.start(0), video.currentTime - KEEP_BEHIND_SEC);
+            return;
+          }
+        }
+        const next = queue.shift();
+        if (next !== undefined) sourceBuffer.appendBuffer(next.data);
+      } catch {
+        failStream();
+      }
     };
 
     const enqueue = (outputs: ReadonlyArray<Fmp4Output>) => {
@@ -94,6 +123,7 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail }: PierCamera
     video.addEventListener("canplay", () => void video.play().catch(() => undefined), {
       signal: abort.signal,
     });
+    video.addEventListener("error", failStream, { signal: abort.signal });
 
     void (async () => {
       try {

@@ -390,6 +390,14 @@ fn window_chrome() -> tauri::plugin::TauriPlugin<tauri::Wry> {
                 "/close" => window.close(),
                 "/connection" => webview.navigate(launcher_url()),
                 "/reload" => webview.eval("location.reload()"),
+                "/devtools" => {
+                    if webview.is_devtools_open() {
+                        webview.close_devtools();
+                    } else {
+                        webview.open_devtools();
+                    }
+                    Ok(())
+                }
                 "/resize-n" => window.start_resize_dragging(ResizeDirection::North),
                 "/resize-ne" => window.start_resize_dragging(ResizeDirection::NorthEast),
                 "/resize-e" => window.start_resize_dragging(ResizeDirection::East),
@@ -406,6 +414,13 @@ fn window_chrome() -> tauri::plugin::TauriPlugin<tauri::Wry> {
 }
 
 fn main() {
+    // WebKitGTK's DMABUF renderer frequently deadlocks the window on Linux when
+    // hardware-accelerated <video> (MSE/GStreamer) activates. Allow explicit override.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
+
     tauri::Builder::default()
         .enable_macos_default_menu(false)
         .plugin(window_chrome())

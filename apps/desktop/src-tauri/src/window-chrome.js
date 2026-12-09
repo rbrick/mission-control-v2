@@ -83,9 +83,22 @@
   }
 
   document.addEventListener("keydown", (event) => {
-    if ((!event.metaKey && !event.ctrlKey) || event.altKey) return;
+    if (event.key === "F12") {
+      event.preventDefault();
+      action("devtools");
+      return;
+    }
     const key = event.key.toLowerCase();
-    if (event.shiftKey && key === "l") {
+    if (event.metaKey && event.altKey && !event.ctrlKey && !event.shiftKey && key === "i") {
+      event.preventDefault();
+      action("devtools");
+      return;
+    }
+    if ((!event.metaKey && !event.ctrlKey) || event.altKey) return;
+    if (event.shiftKey && key === "i") {
+      event.preventDefault();
+      action("devtools");
+    } else if (event.shiftKey && key === "l") {
       event.preventDefault();
       action("connection");
     } else if (!event.shiftKey && key === "r") {
