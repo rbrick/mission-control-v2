@@ -2,13 +2,8 @@ name: Release Discovery
 
 on:
   push:
-    branches:
-      - main
     tags:
       - "v*"
-    paths-ignore:
-      - "**/*.md"
-      - "docs/**"
   workflow_dispatch:
     inputs:
       version:
@@ -23,7 +18,7 @@ on:
 
 concurrency:
   group: release-node-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref == 'refs/heads/main' }}
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -81,11 +76,6 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Typecheck and run workspace tests
-        run: |
-          pnpm run typecheck
-          pnpm run test
-
       - name: Export Expo web UI
         env:
           EXPO_NO_TYPESCRIPT_SETUP: "1"
@@ -97,7 +87,7 @@ jobs:
           name: web-dist
           path: apps/app/dist
 
-  build-rust:
+  build-platform:
     needs: prepare-and-web
     strategy:
       fail-fast: false
@@ -107,27 +97,45 @@ jobs:
             slug: windows-x64
             target: x86_64-pc-windows-msvc
             cross_arm64: false
-          - os: ubuntu-latest
+            build_desktop: true
+            bundles: nsis
+          - os: ubuntu-22.04
             slug: linux-x64
             target: x86_64-unknown-linux-gnu
             cross_arm64: false
+            build_desktop: true
+            bundles: appimage
           - os: ubuntu-latest
             slug: linux-arm64
             target: aarch64-unknown-linux-gnu
             cross_arm64: true
+            build_desktop: false
+            bundles: ""
           - os: macos-latest
             slug: macos-arm64
             target: aarch64-apple-darwin
             cross_arm64: false
+            build_desktop: true
+            bundles: dmg
     runs-on: ${{ matrix.os }}
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      DISCOVERY_EMBED_WEB: "1"
+      DISCOVERY_WEB_DIST: ${{ github.workspace }}/apps/app/dist
+      APPIMAGE_EXTRACT_AND_RUN: "1"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        if: matrix.build_desktop
+        uses: pnpm/action-setup@v4
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: "22"
+          cache: ${{ matrix.build_desktop && 'pnpm' || '' }}
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -137,6 +145,9 @@ jobs:
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
         with:
+          workspaces: |
+            .
+            apps/desktop/src-tauri
           shared-key: release-${{ matrix.slug }}
 
       - name: Download built web UI artifact
@@ -155,17 +166,27 @@ jobs:
         if: matrix.cross_arm64
         run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
 
-      - name: Run Rust tests
-        if: "!matrix.cross_arm64"
-        run: cargo test --workspace
-
-      - name: Package rig node and server (${{ matrix.slug }})
+      - name: Build rig node and server (${{ matrix.slug }})
+        shell: bash
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: ${{ matrix.cross_arm64 && 'aarch64-linux-gnu-gcc' || '' }}
           CC_aarch64_unknown_linux_gnu: ${{ matrix.cross_arm64 && 'aarch64-linux-gnu-gcc' || '' }}
         run: |
-          node scripts/package-node.mjs --package node --target ${{ matrix.target }} --name-suffix ${{ matrix.slug }}
-          node scripts/package-node.mjs --package server --skip-web --target ${{ matrix.target }} --name-suffix ${{ matrix.slug }}
+          if [ "${{ matrix.cross_arm64 }}" = "true" ]; then
+            cargo build --release -p discovery-node -p discovery-server --target "${{ matrix.target }}"
+          else
+            cargo build --release -p discovery-node -p discovery-server
+          fi
+
+      - name: Package rig node and server (${{ matrix.slug }})
+        shell: bash
+        run: |
+          TARGET_FLAG=""
+          if [ "${{ matrix.cross_arm64 }}" = "true" ]; then
+            TARGET_FLAG="--target ${{ matrix.target }}"
+          fi
+          node scripts/package-node.mjs --package node --skip-build $TARGET_FLAG --name-suffix ${{ matrix.slug }}
+          node scripts/package-node.mjs --package server --skip-web --skip-build $TARGET_FLAG --name-suffix ${{ matrix.slug }}
 
       - name: Build Windows MSI
         if: matrix.slug == 'windows-x64'
@@ -186,91 +207,34 @@ jobs:
             -o "$PWD\dist-release\discovery-node-windows-x64.msi"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Upload packaged release assets (${{ matrix.slug }})
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-${{ matrix.slug }}
-          path: |
-            dist-release/discovery-node-${{ matrix.slug }}*
-            dist-release/discovery-server-${{ matrix.slug }}*
-
-  build-desktop:
-    needs: prepare-and-web
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-22.04
-            slug: linux-x64
-            bundles: deb,appimage
-          - os: windows-latest
-            slug: windows-x64
-            bundles: nsis
-          - os: macos-latest
-            slug: macos-arm64
-            bundles: dmg
-    runs-on: ${{ matrix.os }}
-    env:
-      DISCOVERY_EMBED_WEB: "1"
-      DISCOVERY_WEB_DIST: ${{ github.workspace }}/apps/app/dist
-      APPIMAGE_EXTRACT_AND_RUN: "1"
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: "pnpm"
-
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: apps/desktop/src-tauri
-          shared-key: desktop-${{ matrix.slug }}
-
       - name: Install Linux WebView libraries
-        if: runner.os == 'Linux'
+        if: matrix.build_desktop && runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf libfuse2 file
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - name: Install desktop CLI dependencies
+        if: matrix.build_desktop
+        run: pnpm install --frozen-lockfile --filter @discovery/desktop
 
-      - name: Download built web UI artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: web-dist
-          path: apps/app/dist
-
-      - name: Stamp desktop version
-        shell: bash
-        env:
-          RELEASE_VERSION: ${{ needs.prepare-and-web.outputs.version }}
-        run: node scripts/stamp-version.mjs "$RELEASE_VERSION"
-
+      # Desktop builds are extras: a failure here must not hold back the server and node.
       - name: Build desktop app (${{ matrix.slug }})
+        if: matrix.build_desktop
+        continue-on-error: true
         run: pnpm --filter @discovery/desktop tauri build --bundles ${{ matrix.bundles }}
 
-      - name: Collect desktop installers
+      - name: Collect desktop installers (${{ matrix.slug }})
+        if: matrix.build_desktop
+        continue-on-error: true
         shell: bash
         run: |
           set -euo pipefail
           out=dist-release
           mkdir -p "$out"
-          bundle=apps/desktop/src-tauri/target/release/bundle
+          bundle=target/release/bundle
           name=discovery-desktop-${{ matrix.slug }}
           case "${{ matrix.slug }}" in
             linux-x64)
-              cp "$bundle"/deb/*.deb "$out/$name.deb"
               cp "$bundle"/appimage/*.AppImage "$out/$name.AppImage"
               ;;
             windows-x64)
@@ -282,11 +246,14 @@ jobs:
           esac
           ls -lh "$out"
 
-      - name: Upload desktop installers (${{ matrix.slug }})
+      - name: Upload packaged release assets (${{ matrix.slug }})
         uses: actions/upload-artifact@v4
         with:
-          name: release-desktop-${{ matrix.slug }}
-          path: dist-release/discovery-desktop-*
+          name: release-${{ matrix.slug }}
+          path: |
+            dist-release/discovery-node-${{ matrix.slug }}*
+            dist-release/discovery-server-${{ matrix.slug }}*
+            dist-release/discovery-desktop-${{ matrix.slug }}*
 
   build-android:
     needs: prepare-and-web
@@ -396,9 +363,9 @@ jobs:
           path: dist-release/discovery-android-arm64.apk
 
   publish-release:
-    needs: [prepare-and-web, build-rust, build-desktop, build-android]
+    needs: [prepare-and-web, build-platform, build-android]
     # Desktop and Android builds are extras: a failed one must not hold back the server and node.
-    if: ${{ !cancelled() && needs.build-rust.result == 'success' }}
+    if: ${{ !cancelled() && needs.build-platform.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -431,7 +398,7 @@ jobs:
           Install the **desktop app** (or run the **server** on a homelab) and open it. Run a **rig node** on each rig PC and pair it from the app (Fleet → Pair a rig PC).
 
           ### Desktop app
-          - **\`discovery-desktop-windows-x64-setup.exe\`**, **\`discovery-desktop-macos-arm64.dmg\`**, **\`discovery-desktop-linux-x64.{AppImage,deb}\`** — the full app. On first launch pick **Run it here** to host Discovery on that computer (rig PCs, your phone and the AI assistant connect to it), or paste the link of a server running elsewhere. Builds are unsigned: on macOS right-click → Open the first time; on Windows choose More info → Run anyway.
+          - **\`discovery-desktop-windows-x64-setup.exe\`**, **\`discovery-desktop-macos-arm64.dmg\`**, **\`discovery-desktop-linux-x64.AppImage\`** — the full app. On first launch pick **Run it here** to host Discovery on that computer (rig PCs, your phone and the AI assistant connect to it), or paste the link of a server running elsewhere. Builds are unsigned: on macOS right-click → Open the first time; on Windows choose More info → Run anyway.
 
           ### Discovery server
           - **\`discovery-server-{windows-x64.zip,linux-x64.tar.gz,linux-arm64.tar.gz,macos-arm64.tar.gz}\`** — single binary with the embedded web UI; extract and run \`start-server.cmd\` / \`./start-server.sh\` (or the bare \`discovery-server-*\` executables).

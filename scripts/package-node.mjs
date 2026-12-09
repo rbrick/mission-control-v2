@@ -13,6 +13,7 @@ const args = process.argv.slice(2);
 let pkg = "node";
 let useWsl = false;
 let skipWeb = false;
+let skipBuild = false;
 let target = "";
 let nameSuffix = "";
 
@@ -27,6 +28,8 @@ for (let i = 0; i < args.length; i += 1) {
     useWsl = true;
   } else if (arg === "--skip-web") {
     skipWeb = true;
+  } else if (arg === "--skip-build") {
+    skipBuild = true;
   } else if (arg === "--target" && args[i + 1]) {
     target = args[i + 1];
     i += 1;
@@ -99,19 +102,32 @@ for (const stale of [`${crate}.zip`, `${crate}.tar.gz`]) {
 }
 NodeFS.mkdirSync(bundleDir, { recursive: true });
 
-const buildArgs = [
-  NodePath.join(here, "build-rust-node.mjs"),
-  "--package",
-  pkg,
-  "--release",
-  "--out",
-  bundledBinPath,
-];
-if (isServer) buildArgs.push("--embed-web");
-if (useWsl) buildArgs.push("--wsl");
-if (target) buildArgs.push("--target", target);
+if (skipBuild) {
+  const targetRoot = process.env.CARGO_TARGET_DIR
+    ? NodePath.resolve(process.env.CARGO_TARGET_DIR)
+    : NodePath.join(rootDir, "target");
+  const srcBin = target
+    ? NodePath.join(targetRoot, target, "release", binName)
+    : NodePath.join(targetRoot, "release", binName);
+  if (!NodeFS.existsSync(srcBin)) {
+    throw new Error(`--skip-build requested, but prebuilt binary not found at ${srcBin}`);
+  }
+  NodeFS.copyFileSync(srcBin, bundledBinPath);
+} else {
+  const buildArgs = [
+    NodePath.join(here, "build-rust-node.mjs"),
+    "--package",
+    pkg,
+    "--release",
+    "--out",
+    bundledBinPath,
+  ];
+  if (isServer) buildArgs.push("--embed-web");
+  if (useWsl) buildArgs.push("--wsl");
+  if (target) buildArgs.push("--target", target);
 
-runStep(process.execPath, buildArgs);
+  runStep(process.execPath, buildArgs);
+}
 
 if (!NodeFS.existsSync(bundledBinPath)) {
   throw new Error(`Expected built binary at ${bundledBinPath}`);
@@ -165,23 +181,27 @@ if (process.platform !== "win32") {
 }
 
 const zipPath = NodePath.join(releaseDir, `${crate}.zip`);
-console.log(`\n==> Creating archive ${zipPath}`);
+const tarPath = NodePath.join(releaseDir, `${crate}.tar.gz`);
 let zipCreated = false;
-if (process.platform === "win32") {
-  const psCommand = `Compress-Archive -Path '${bundleDir.replace(/'/g, "''")}' -DestinationPath '${zipPath.replace(/'/g, "''")}' -Force`;
-  zipCreated = tryRun("powershell", ["-NoProfile", "-Command", psCommand]);
+let tarCreated = false;
+
+if (isWindowsTarget) {
+  console.log(`\n==> Creating archive ${zipPath}`);
+  if (process.platform === "win32") {
+    const psCommand = `Compress-Archive -Path '${bundleDir.replace(/'/g, "''")}' -DestinationPath '${zipPath.replace(/'/g, "''")}' -Force`;
+    zipCreated = tryRun("powershell", ["-NoProfile", "-Command", psCommand]);
+  } else {
+    zipCreated = tryRun("zip", ["-r", "-q", zipPath, crate], releaseDir);
+  }
   if (!zipCreated) {
-    throw new Error(`Failed to create ${crate}.zip with Compress-Archive`);
+    throw new Error(`Failed to create ${crate}.zip`);
   }
 } else {
-  zipCreated = tryRun("zip", ["-r", "-q", zipPath, crate], releaseDir);
-}
-
-const tarPath = NodePath.join(releaseDir, `${crate}.tar.gz`);
-const tarCreated = tryRun("tar", ["-czf", tarPath, "-C", releaseDir, crate]);
-
-if (!zipCreated && !tarCreated) {
-  throw new Error("Failed to create both zip and tar.gz release archives.");
+  console.log(`\n==> Creating archive ${tarPath}`);
+  tarCreated = tryRun("tar", ["-czf", tarPath, "-C", releaseDir, crate]);
+  if (!tarCreated) {
+    throw new Error(`Failed to create ${crate}.tar.gz`);
+  }
 }
 
 if (nameSuffix) {

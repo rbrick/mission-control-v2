@@ -53,7 +53,7 @@ Download the latest release from **[GitHub Releases](https://github.com/rcw-io/d
 | --- | --- |
 | **Windows** | `discovery-desktop-windows-x64-setup.exe` |
 | **macOS (Apple Silicon)** | `discovery-desktop-macos-arm64.dmg` |
-| **Linux** | `discovery-desktop-linux-x64.AppImage` or `.deb` |
+| **Linux** | `discovery-desktop-linux-x64.AppImage` |
 | **Android** | `discovery-android-arm64.apk` *(connects to your server link)* |
 | **Headless Server** | `discovery-server-{windows,linux,macos}.{zip,tar.gz}` |
 
