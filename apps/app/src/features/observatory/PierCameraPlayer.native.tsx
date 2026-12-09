@@ -21,7 +21,7 @@ interface EncodedSegment {
   readonly b64: string;
 }
 
-export function PierCameraPlayer({ resolveStreamUrl, rigId, detail }: PierCameraPlayerProps) {
+export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: PierCameraPlayerProps) {
   const webViewRef = React.useRef<WebView<object> | null>(null);
   const webViewReadyRef = React.useRef(false);
   const lastInitRef = React.useRef<EncodedSegment | null>(null);
@@ -104,8 +104,8 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail }: PierCamera
 
   return (
     <View
-      className="overflow-hidden rounded-lg border border-border bg-black"
-      style={{ height: 240 }}
+      className={fill ? "flex-1 overflow-hidden bg-black" : "overflow-hidden rounded-lg border border-border bg-black"}
+      style={fill ? undefined : { height: 240 }}
     >
       <WebView<object>
         key={`${rigId ?? "default"}:${attempt}`}

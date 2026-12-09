@@ -12,6 +12,8 @@ export interface PierCameraPlayerProps {
   readonly resolveStreamUrl: (signal: AbortSignal) => Promise<string>;
   readonly rigId?: string | undefined;
   readonly detail?: string | undefined;
+  /** Fill the parent instead of using the fixed card height. */
+  readonly fill?: boolean | undefined;
 }
 
 const MAX_LATENCY_SEC = 1;
@@ -23,7 +25,7 @@ const MediaSourceType: typeof MediaSource | undefined =
   (globalThis as { ManagedMediaSource?: typeof MediaSource }).ManagedMediaSource ??
   globalThis.MediaSource;
 
-export function PierCameraPlayer({ resolveStreamUrl, rigId, detail }: PierCameraPlayerProps) {
+export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: PierCameraPlayerProps) {
   const videoRef = React.useRef<HTMLVideoElement>(null);
   const [attempt, setAttempt] = React.useState(0);
   const [state, setState] = React.useState<CameraStreamState>(
@@ -166,8 +168,8 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail }: PierCamera
 
   return (
     <View
-      className="relative overflow-hidden rounded-lg border border-border bg-black"
-      style={{ height: 240 }}
+      className={fill ? "relative flex-1 overflow-hidden bg-black" : "relative overflow-hidden rounded-lg border border-border bg-black"}
+      style={fill ? undefined : { height: 240 }}
     >
       <video
         ref={videoRef}
