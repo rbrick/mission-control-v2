@@ -421,7 +421,10 @@ impl RigService {
                     existing.driver.dispose().await;
                     cache.remove(id);
                 }
-                let created = Arc::new(IndiDriver::new(host.clone(), Some(*port), devices.clone()));
+                let created = Arc::new(
+                    IndiDriver::new(host.clone(), Some(*port), devices.clone())
+                        .with_ekos(crate::drivers::ekos::Ekos::for_rig(id, &self.base_dir)),
+                );
                 cache.insert(
                     id.clone(),
                     CachedIndiEntry {

@@ -101,6 +101,22 @@ Mission Control separates your **user devices**, your **central control hub**, a
 | **NINA** | Advanced API v2 | Auto-detect & launch, profiles, manual device control, sequences, PHD2 guiding, live frame history |
 | **ASCOM Alpaca** | Alpaca REST API v1 | Auto-discovery, device mapping, telemetry, manual controls |
 | **INDI** | INDI over TCP | Auto-discovery, streaming device discovery, telemetry, manual controls |
+| **KStars/Ekos** | Session D-Bus + INDI | Generate Ekos capture queues and scheduler jobs, inspect the loaded queue, start and stop |
+
+### Ekos sequence setup
+
+Run the Linux Telescope Node as the same desktop user and in the same D-Bus session as KStars. The node uses systemd's `busctl` and the current KStars Capture and Scheduler D-Bus interfaces. Add an INDI rig for the equipment managed by that Ekos instance, then set these environment variables for the node and restart it.
+
+| Variable | Value |
+|---|---|
+| `MC_EKOS_RIG` | Mission Control rig ID for that INDI rig |
+| `MC_EKOS_IMAGE_DIR` | Absolute directory where Ekos can write images |
+| `MC_EKOS_MODE` | `scheduler` (default) for a target job or `capture` for exposures on the current pointing |
+
+In **Targets & Sequences**, create a sequence and use **Save & load** or **Load**. Mission Control writes a `capture.esq` under the node data directory's `ekos/` folder. Scheduler mode also writes a `schedule.esl` that references the capture queue and applies the rig's twilight, altitude, guiding, focus, and alignment settings. Loading replaces the selected Ekos queue. **Start** runs it separately.
+
+To use an existing `.esq`, load it in Ekos Capture, or assign it to a job in Ekos Scheduler. Use **Read Ekos queue**, **Start**, and **Stop** from Mission Control. Configure the imaging profile and startup, shutdown, and ongoing safety procedures in Ekos for unattended runs.
+
 
 ---
 

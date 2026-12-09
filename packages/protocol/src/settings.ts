@@ -172,6 +172,7 @@ export const IndiRigConfig = Schema.Struct({
     Schema.withDecodingDefaultKey(Effect.succeed(INDI_DEFAULT_PORT)),
   ),
   devices: Schema.optionalKey(IndiDeviceMap),
+  session: Schema.optionalKey(RigSessionConfig),
 });
 export type IndiRigConfig = typeof IndiRigConfig.Type;
 
@@ -225,9 +226,9 @@ export const DEFAULT_OBSERVATORY_SETTINGS: ObservatorySettings = {
   sequences: [],
 };
 
-/** The session settings sequences on `rig` are built from; only NINA rigs sequence. */
+/** The session settings sequences on `rig` are built from; used by NINA and Ekos. */
 export function rigSession(rig: RigConfig | undefined): RigSessionConfig {
-  return rig?.provider === "nina" && rig.session !== undefined
+  return (rig?.provider === "nina" || rig?.provider === "indi") && rig.session !== undefined
     ? { ...DEFAULT_RIG_SESSION, ...rig.session }
     : DEFAULT_RIG_SESSION;
 }

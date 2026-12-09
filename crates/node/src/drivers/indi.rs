@@ -580,6 +580,7 @@ struct ActiveIndiConn {
 }
 
 pub struct IndiDriver {
+    ekos: Option<super::ekos::Ekos>,
     host: String,
     port: u16,
     devices_override: IndiDeviceMap,
@@ -599,6 +600,11 @@ impl IndiDriver {
         Self::with_timeouts(host, port, devices, 5_000, 120)
     }
 
+    pub fn with_ekos(mut self, ekos: Option<super::ekos::Ekos>) -> Self {
+        self.ekos = ekos;
+        self
+    }
+
     pub fn with_timeouts(
         host: impl Into<String>,
         port: Option<u16>,
@@ -609,6 +615,7 @@ impl IndiDriver {
         let raw_host = host.into();
         let trimmed = raw_host.trim();
         Self {
+            ekos: None,
             host: if trimmed.is_empty() {
                 "127.0.0.1".to_string()
             } else {
@@ -837,11 +844,18 @@ impl IndiDriver {
 #[async_trait]
 impl ObservatoryDriver for IndiDriver {
     fn name(&self) -> &'static str {
-        "INDI"
+        if self.ekos.is_some() {
+            "Ekos"
+        } else {
+            "INDI"
+        }
     }
 
     fn capabilities(&self) -> ObservatoryCapabilities {
-        indi_capabilities()
+        ObservatoryCapabilities {
+            sequencing: self.ekos.is_some(),
+            ..indi_capabilities()
+        }
     }
 
     async fn ping(&self) -> Result<(), DriverError> {
@@ -997,9 +1011,9 @@ impl ObservatoryDriver for IndiDriver {
             _ => None,
         };
 
-        Ok(DriverStatus {
-            driver: "INDI".to_string(),
-            capabilities: indi_capabilities(),
+        let mut status = DriverStatus {
+            driver: self.name().to_string(),
+            capabilities: self.capabilities(),
             devices: device_states,
             site,
             mount: DriverMountStatus {
@@ -1058,7 +1072,12 @@ impl ObservatoryDriver for IndiDriver {
             sequence: None,
             recent_images: Vec::new(),
             optics,
-        })
+        };
+        drop(reg);
+        if let Some(ekos) = &self.ekos {
+            status.sequence = ekos.activity().await.ok();
+        }
+        Ok(status)
     }
 
     async fn mount(&self, action: MountAction) -> Result<String, DriverError> {
@@ -1473,6 +1492,9 @@ impl ObservatoryDriver for IndiDriver {
     }
 
     async fn read_sequence(&self) -> Result<serde_json::Value, DriverError> {
+        if let Some(ekos) = &self.ekos {
+            return ekos.read().await;
+        }
         Err(DriverError::refused(
             "reading sequences",
             "INDI does not support reading sequences.",
@@ -1481,9 +1503,12 @@ impl ObservatoryDriver for IndiDriver {
 
     async fn load_sequence(
         &self,
-        _: &ObservatorySequence,
-        _: &RigSessionConfig,
+        sequence: &ObservatorySequence,
+        session: &RigSessionConfig,
     ) -> Result<SessionOutline, DriverError> {
+        if let Some(ekos) = &self.ekos {
+            return ekos.load(sequence, session).await;
+        }
         Err(DriverError::refused(
             "loading sequences",
             "INDI does not support loading sequences.",
@@ -1491,6 +1516,9 @@ impl ObservatoryDriver for IndiDriver {
     }
 
     async fn run_sequence(&self, action: SequenceRunAction) -> Result<(), DriverError> {
+        if let Some(ekos) = &self.ekos {
+            return ekos.run(action).await;
+        }
         let op = match action {
             SequenceRunAction::Start => "starting sequences",
             SequenceRunAction::Stop => "stopping sequences",

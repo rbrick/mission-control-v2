@@ -893,6 +893,8 @@ pub enum RigConfig {
         port: u16,
         #[serde(skip_serializing_if = "Option::is_none")]
         devices: Option<IndiDeviceMap>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        session: Option<RigSessionConfig>,
     },
 }
 
@@ -954,6 +956,7 @@ impl RigConfig {
     pub fn session(&self) -> RigSessionConfig {
         match self {
             Self::Nina { session, .. } => session.clone(),
+            Self::Indi { session, .. } => session.clone().unwrap_or_default(),
             _ => RigSessionConfig::default(),
         }
     }
@@ -996,7 +999,10 @@ impl RigConfig {
                     return Err("Invalid ASCOM rig config.".to_string());
                 }
             }
-            Self::Indi { id, name, host, port, .. } => {
+            Self::Indi { id, name, host, port, session, .. } => {
+                if let Some(session) = session {
+                    session.validate()?;
+                }
                 *id = id.trim().to_string();
                 *name = name.trim().to_string();
                 *host = host.trim().to_string();

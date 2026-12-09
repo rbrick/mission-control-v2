@@ -288,6 +288,7 @@ export function ProvidersSettingsView({ currentRigId }: { readonly currentRigId?
                   key={rig.id}
                   rig={rig}
                   isDefault={config?.defaultRigId === rig.id}
+                  isEkos={status?.rigId === rig.id && status.control.state === "online" && status.control.driver === "Ekos"}
                   filters={status?.rigId === rig.id ? status.filters : undefined}
                   busy={busy}
                   onSave={(next, makeDefault) => void handleUpdateRig(next, makeDefault)}

@@ -37,6 +37,7 @@ const parsePort = (raw: string) => {
 export function RigEditForm({
   rig,
   isDefault,
+  isEkos,
   filters,
   busy,
   onSave,
@@ -44,6 +45,7 @@ export function RigEditForm({
 }: {
   readonly rig: RigConfig;
   readonly isDefault: boolean;
+  readonly isEkos: boolean;
   /** The rig's filter names, when its wheel is connected, for labeling them. */
   readonly filters?: ReadonlyArray<string>;
   readonly busy: boolean;
@@ -72,17 +74,17 @@ export function RigEditForm({
     }
     const nextPort = parsePort(port);
     if (!host.trim() || nextPort === null) return setError("Enter a host and a port from 1 to 65535.");
-    if (rig.provider === "indi") {
-      return onSave({ ...rig, name: trimmedName, host: host.trim(), port: nextPort }, makeDefault);
-    }
+    const endpoint = { name: trimmedName, host: host.trim(), port: nextPort };
+    if (rig.provider === "indi" && !isEkos) return onSave({ ...rig, ...endpoint }, makeDefault);
     const parsedSession = parseRigSessionDraft(sessionDraft);
     if (!parsedSession.ok) return setError(parsedSession.error);
+    if (rig.provider === "indi") {
+      return onSave({ ...rig, ...endpoint, session: parsedSession.session }, makeDefault);
+    }
     onSave(
       {
         ...rig,
-        name: trimmedName,
-        host: host.trim(),
-        port: nextPort,
+        ...endpoint,
         profileId: profileId.trim(),
         executablePath: executablePath.trim(),
         autoStart,
@@ -128,8 +130,8 @@ export function RigEditForm({
           <Text className="text-sm">Default rig</Text>
         </View>
       </View>
-      {rig.provider === "nina" ? (
-        <RigSessionFields draft={sessionDraft} onChange={setSessionDraft} filters={filters} />
+      {rig.provider === "nina" || isEkos ? (
+        <RigSessionFields draft={sessionDraft} onChange={setSessionDraft} filters={filters} ekos={isEkos} />
       ) : null}
       {error ? <Text className="text-xs text-destructive">{error}</Text> : null}
       <View className="flex-row justify-end gap-2">

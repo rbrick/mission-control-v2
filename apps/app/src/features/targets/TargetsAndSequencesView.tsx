@@ -74,6 +74,10 @@ export function TargetsAndSequencesView({
     readonly ok: boolean;
     readonly text: string;
   } | null>(null);
+  const [ekosQueue, setEkosQueue] = React.useState<{
+    readonly rigId: string | undefined;
+    readonly rows: readonly string[];
+  } | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [framing, setFraming] = React.useState<Framing | null>(null);
   const [editor, setEditor] = React.useState<EditorState | null>(null);
@@ -110,6 +114,7 @@ export function TargetsAndSequencesView({
   }, [loadTargets]);
 
   const online = status?.control.state === "online";
+  const isEkos = status?.control.state === "online" && status.control.driver === "Ekos";
   const canSequence = Boolean(status?.capabilities?.sequencing);
   const optics = status?.optics;
   const fallbackFov = targetsData?.fov;
@@ -129,6 +134,7 @@ export function TargetsAndSequencesView({
     if (!client || busy) return;
     setBusy(true);
     setActionMessage(null);
+    setEkosQueue(null);
     try {
       setActionMessage({ ok: true, text: await action() });
       await refreshStatus();
@@ -159,6 +165,23 @@ export function TargetsAndSequencesView({
       const res = await client!.sequenceCommand(cmd, activeRigId);
       if (!res.ok) throw new Error(res.detail);
       return successText;
+    });
+
+  const inspectEkosQueue = () =>
+    run(async () => {
+      const { sequence } = await client!.readSequence(activeRigId);
+      const scheduler = Array.isArray(sequence);
+      const jobs = scheduler ? sequence
+        : sequence && typeof sequence === "object" && "jobs" in sequence
+          ? sequence.jobs : undefined;
+      if (!Array.isArray(jobs)) throw new Error("Ekos returned an invalid queue.");
+      const rows = jobs.map((job, index) => {
+        if (scheduler) return [job.name ?? `Job ${index + 1}`, job.state].filter(Boolean).join(" ? ");
+        return [job.filter, `${job.captured}/${job.count} ? ${job.exposureSec}s`, job.state]
+          .filter(Boolean).join(" ? ");
+      });
+      setEkosQueue({ rigId: activeRigId, rows });
+      return rows.length ? "Ekos queue read." : "The Ekos queue is empty.";
     });
 
   const frameTarget = React.useCallback((target: ObservatoryTargetCandidate) => {
@@ -318,7 +341,7 @@ export function TargetsAndSequencesView({
                 ? `Loaded: ${status.sequence.loadedName}${status.sequence.running ? " · running" : ""}`
                 : canSequence
                   ? "Create, load, and run imaging sequences"
-                  : "Sequences are saved here; running them needs a sequencer such as NINA"}
+                  : "Sequences are saved here; running them needs a sequencer such as NINA or Ekos"}
             </CardDescription>
           </View>
           <View className="flex-row flex-wrap gap-2">
@@ -326,6 +349,11 @@ export function TargetsAndSequencesView({
               <Plus size={13} color="#a1a1aa" />
               <Text>New</Text>
             </Button>
+            {isEkos ? (
+              <Button variant="outline" size="sm" disabled={busy} onPress={() => void inspectEkosQueue()}>
+                <Text>Read Ekos queue</Text>
+              </Button>
+            ) : null}
             {canSequence ? (
               <>
                 <Button
@@ -350,6 +378,9 @@ export function TargetsAndSequencesView({
           </View>
         </CardHeader>
         <CardContent className="gap-2">
+          {isEkos && ekosQueue && ekosQueue.rigId === activeRigId ? ekosQueue.rows.map((row, index) => (
+            <Text key={index} className="text-sm">{row}</Text>
+          )) : null}
           {savedSequences.length === 0 ? (
             <Text className="text-xs text-muted-foreground">
               No saved sequences yet. Frame a target below or press New.

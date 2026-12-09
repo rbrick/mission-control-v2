@@ -100,12 +100,12 @@ pub fn node_mcp_tools() -> Value {
         },
         {
             "name": "mc_observatory_sequence_read",
-            "description": "Read the currently loaded sequencer tree (supported providers such as NINA).",
+            "description": "Read the currently loaded NINA sequencer tree or Ekos capture queue or scheduler jobs.",
             "inputSchema": { "type": "object", "properties": { "rig": rig_prop } }
         },
         {
             "name": "mc_observatory_sequence_load",
-            "description": "Load a sequence for one target without starting it: pass `saved` to load a saved sequence, or `target` to build one. You choose only the target, framing and exposures. The node builds the rest of the night the same way every time, from the rig's `session` settings and the equipment NINA has: connect, wait until safe, find home or park, flat panel light off and cover open, cool, wait for astronomical dark and for the target to rise, unpark, center, autofocus, guide, image with dithering, then stop guiding, close the cover, park or home, and warm. With Sequencer Powerups installed, a roof closure stops guiding, parks, and resumes once safe. To change how nights run, update the rig's `session` with mc_observatory_session_update; don't vary it per target. Show the user the returned `outline`.",
+            "description": "Load a sequence for one target without starting it: pass `saved` to load a saved sequence, or `target` to build one. Choose the target, framing and exposures. Ekos builds a capture queue and, in scheduler mode, a scheduler job. For NINA, the node builds the night from the rig's `session` settings and the equipment NINA has: connect, wait until safe, find home or park, flat panel light off and cover open, cool, wait for astronomical dark and for the target to rise, unpark, center, autofocus, guide, image with dithering, then stop guiding, close the cover, park or home, and warm. With Sequencer Powerups installed, a roof closure stops guiding, parks, and resumes once safe. To change how nights run, update the rig's `session` with mc_observatory_session_update; don't vary it per target. Show the user the returned `outline`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

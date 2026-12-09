@@ -1,3 +1,4 @@
+pub mod ekos;
 pub mod ascom;
 pub mod indi;
 pub mod nina;

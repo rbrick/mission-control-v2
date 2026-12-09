@@ -764,6 +764,7 @@ pub async fn discover_local_observatories(
             host: "127.0.0.1".to_string(),
             port,
             devices: None,
+            session: None,
         };
         let already_configured =
             is_candidate_configured(&rig, DiscoveredRigStatus::Online, &options.existing_rigs);

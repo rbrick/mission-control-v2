@@ -130,8 +130,10 @@ export function RigSessionFields({
   draft,
   onChange,
   filters = [],
+  ekos = false,
 }: {
   readonly draft: RigSessionDraft;
+  readonly ekos?: boolean;
   readonly onChange: (next: RigSessionDraft) => void;
   /** The rig's filter names, when its wheel is connected. */
   readonly filters?: ReadonlyArray<string>;
@@ -147,23 +149,25 @@ export function RigSessionFields({
       <View className="gap-0.5">
         <Text className="text-sm font-semibold">Session</Text>
         <Text className="text-xs text-muted-foreground">
-          Every sequence on this rig connects, waits until safe, positions the mount, opens the flat
-          panel and cools before imaging, then closes up the same way. Steps for equipment NINA
-          doesn't have are skipped.
+          {ekos
+            ? "Cooling and dithering apply to the capture queue. Target waits, alignment, focus, and guiding apply in Scheduler mode. Set startup and shutdown procedures in Ekos."
+            : "Every sequence on this rig connects, waits until safe, positions the mount, opens the flat panel and cools before imaging, then closes up the same way. Steps for equipment NINA doesn't have are skipped."}
         </Text>
       </View>
-      <View className="flex-row flex-wrap gap-4">
-        <PositionPicker
-          label="At start"
-          value={session.startPosition}
-          onChange={(v) => setSession("startPosition", v)}
-        />
-        <PositionPicker
-          label="At end and when unsafe"
-          value={session.endPosition}
-          onChange={(v) => setSession("endPosition", v)}
-        />
-      </View>
+      {ekos ? null : (
+        <View className="flex-row flex-wrap gap-4">
+          <PositionPicker
+            label="At start"
+            value={session.startPosition}
+            onChange={(v) => setSession("startPosition", v)}
+          />
+          <PositionPicker
+            label="At end and when unsafe"
+            value={session.endPosition}
+            onChange={(v) => setSession("endPosition", v)}
+          />
+        </View>
+      )}
       <View className="flex-row flex-wrap gap-2">
         <NumberField
           label="Cool to (°C)"
@@ -188,7 +192,9 @@ export function RigSessionFields({
         />
       </View>
       <View className="flex-row flex-wrap gap-x-5 gap-y-2">
-        <Toggle label="Warm camera at end" checked={session.warmAtEnd} onChange={(v) => setSession("warmAtEnd", v)} />
+        {ekos ? null : (
+          <Toggle label="Warm camera at end" checked={session.warmAtEnd} onChange={(v) => setSession("warmAtEnd", v)} />
+        )}
         <Toggle
           label="Wait for astronomical dark"
           checked={session.waitForDark}
@@ -203,7 +209,7 @@ export function RigSessionFields({
         <Toggle label="Autofocus" checked={session.autofocus} onChange={(v) => setSession("autofocus", v)} />
         <Toggle label="Guide" checked={session.guide} onChange={(v) => setSession("guide", v)} />
       </View>
-      {session.guide ? null : (
+      {ekos || session.guide ? null : (
         <Text className="text-xs text-muted-foreground">
           Guiding off: no guiding or dithering, for an imaging-only NINA next to one that guides.
         </Text>
