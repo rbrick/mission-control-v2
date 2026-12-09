@@ -14,6 +14,7 @@ use tokio::task::JoinHandle;
 
 use crate::camera::h264::AccessUnit;
 use crate::camera::rtsp::{validate_and_sanitize_rtsp_url, PierCameraError, PierCameraErrorReason};
+use crate::config::is_safe_local_executable_path;
 use crate::types::{
     CameraServerMode, ObservatoryCameraDevice, ObservatoryCameraServerAction,
     ObservatoryCameraServerStatus, ObservatoryPierCameraState, ObservatorySettings,
@@ -265,6 +266,16 @@ impl CameraManager {
             ObservatoryCameraServerAction::Devices => match self.download_astrocam().await {
                 Ok(cmd) => {
                     let sdk = self.resolve_astrocam_sdk(&settings.camera_server.sdk_path).await;
+                    if let Some(ref s) = sdk {
+                        if !is_safe_local_executable_path(s) {
+                            return ObservatoryCameraServerStatus {
+                                running,
+                                detail: Some("The configured camera SDK path is invalid.".into()),
+                                installed: Some(true),
+                                devices: None,
+                            };
+                        }
+                    }
                     let mut args = vec!["--list-cameras".to_string()];
                     if let Some(s) = sdk {
                         args.push("--sdk".to_string());
@@ -408,10 +419,19 @@ impl CameraManager {
             settings.camera_server.executable_path.clone()
         };
 
-        if executable.is_empty() {
+        if !is_safe_local_executable_path(&executable) {
             return ObservatoryCameraServerStatus {
                 running: false,
-                detail: Some("Set the path to astrocam-rtsp first.".into()),
+                detail: Some("Set a valid local path to astrocam-rtsp first.".into()),
+                installed: None,
+                devices: None,
+            };
+        }
+        let dev = settings.camera_server.device_id.as_str();
+        if dev.starts_with('-') || dev.bytes().any(|b| matches!(b, b'\0' | b'\r' | b'\n')) {
+            return ObservatoryCameraServerStatus {
+                running: false,
+                detail: Some("The selected camera deviceId is invalid.".into()),
                 installed: None,
                 devices: None,
             };
@@ -461,6 +481,14 @@ impl CameraManager {
         }
         if settings.camera_server.camera == CameraServerMode::Zwo {
             if let Some(sdk) = self.resolve_astrocam_sdk(&settings.camera_server.sdk_path).await {
+                if !is_safe_local_executable_path(&sdk) {
+                    return ObservatoryCameraServerStatus {
+                        running: false,
+                        detail: Some("The configured camera SDK path is invalid.".into()),
+                        installed: None,
+                        devices: None,
+                    };
+                }
                 args.push("--sdk".to_string());
                 args.push(sdk);
             }

@@ -453,6 +453,33 @@ async fn serves_multi_provider_rigs_mcp_and_ws_auth() {
         .unwrap();
     assert_eq!(patch_res.status(), StatusCode::OK);
 
+    // 3a. Remote config patch refuses arbitrary executablePath or sdkPath
+    for bad_patch in [
+        json!({ "observatory": { "cameraServer": { "executablePath": "powershell.exe" } } }),
+        json!({ "observatory": { "cameraServer": { "sdkPath": r"\\evil\share\evil.dll" } } }),
+        json!({
+            "observatory": {
+                "rigs": [{
+                    "id": "nina-1",
+                    "name": "RedCat NINA",
+                    "provider": "nina",
+                    "port": nina.port,
+                    "executablePath": r"C:\Windows\System32\cmd.exe",
+                    "autoStart": false
+                }]
+            }
+        }),
+    ] {
+        let bad_res = client
+            .patch(format!("{}/api/observatory/config", started.url))
+            .header("authorization", &auth_header)
+            .json(&bad_patch)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_res.status(), StatusCode::BAD_REQUEST, "{bad_patch}");
+    }
+
     let nina_status: Value = client
         .get(format!("{}/api/observatory/status?rig=nina-1", started.url))
         .header("authorization", &auth_header)
@@ -624,6 +651,55 @@ async fn serves_multi_provider_rigs_mcp_and_ws_auth() {
     .unwrap();
     assert_eq!(inner["target"], "M42");
     assert_eq!(inner["positionAngleDeg"], 90.0);
+
+    // 6. Sensitive MCP tools are removed, and mc_observatory_session_update works safely
+    for removed in [
+        "mc_observatory_config_patch",
+        "mc_observatory_camera_server",
+        "mc_observatory_auto_setup",
+    ] {
+        let removed_res: Value = client
+            .post(format!("{}/mcp", started.url))
+            .header("authorization", &auth_header)
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "tools/call",
+                "params": { "name": removed, "arguments": {} }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(removed_res["result"]["isError"], true, "{removed}");
+    }
+
+    let session_update: Value = client
+        .post(format!("{}/mcp", started.url))
+        .header("authorization", &auth_header)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {
+                "name": "mc_observatory_session_update",
+                "arguments": { "rig": "nina-1", "session": { "exposureSec": 180, "ditherEvery": 5 } }
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let updated_session: Value =
+        serde_json::from_str(session_update["result"]["content"][0]["text"].as_str().unwrap())
+            .unwrap();
+    assert_eq!(updated_session["rigId"], "nina-1");
+    assert_eq!(updated_session["session"]["exposureSec"], 180);
+    assert_eq!(updated_session["session"]["ditherEvery"], 5);
 
     // 7. WebSocket camera rejects unauthenticated connections with 401
     let ws_err = tokio_tungstenite::connect_async(format!(

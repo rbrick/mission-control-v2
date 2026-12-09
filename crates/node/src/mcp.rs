@@ -6,9 +6,8 @@ use crate::drivers::{MountAction, SequenceRunAction};
 use crate::planning::{NightQuery, PlanExposure};
 use crate::service::{RigService, TargetsQueryParams};
 use crate::types::{
-    ObservatoryCameraServerAction, ObservatoryEquipmentCommand, ObservatorySequence,
-    ObservatoryTargetKind, ObservatoryTargetSort, SequenceExposure,
-    SequenceTarget, Target,
+    ObservatoryEquipmentCommand, ObservatorySequence, ObservatoryTargetKind, ObservatoryTargetSort,
+    SequenceExposure, SequenceTarget, Target,
 };
 
 pub fn node_mcp_tools() -> Value {
@@ -23,26 +22,22 @@ pub fn node_mcp_tools() -> Value {
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
-            "name": "mc_observatory_auto_setup",
-            "description": "Scan for local NINA, ASCOM Alpaca, and INDI installations/servers and automatically add missing rigs.",
-            "inputSchema": {
-                "type": "object",
-                "properties": { "replace": { "type": "boolean" } }
-            }
-        },
-        {
             "name": "mc_observatory_config_get",
             "description": "Read the observatory node configuration (rigs, defaultRigId, pierCameraRtspUrl, cameraServer, saved sequences).",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
-            "name": "mc_observatory_config_patch",
-            "description": "Patch the observatory node configuration (add/update rigs, set defaultRigId, update pierCameraRtspUrl, cameraServer, or sequences).",
+            "name": "mc_observatory_session_update",
+            "description": "Update a NINA rig's night session defaults (startPosition, endPosition, coolToC, warmAtEnd, waitForDark, waitForTarget, minAltitudeDeg, guide, ditherEvery, autofocus, center, exposureSec, filterRoles).",
             "inputSchema": {
                 "type": "object",
-                "required": ["patch"],
+                "required": ["session"],
                 "properties": {
-                    "patch": { "type": "object" }
+                    "rig": rig_prop,
+                    "session": {
+                        "type": "object",
+                        "description": "Partial RigSessionConfig fields to update for this rig (startPosition, endPosition, coolToC, warmAtEnd, waitForDark, waitForTarget, minAltitudeDeg, guide, ditherEvery, autofocus, center, exposureSec, filterRoles)."
+                    }
                 }
             }
         },
@@ -110,7 +105,7 @@ pub fn node_mcp_tools() -> Value {
         },
         {
             "name": "mc_observatory_sequence_load",
-            "description": "Load a sequence for one target without starting it: pass `saved` to load a saved sequence, or `target` to build one. You choose only the target, framing and exposures. The node builds the rest of the night the same way every time, from the rig's `session` settings and the equipment NINA has: connect, wait until safe, find home or park, flat panel light off and cover open, cool, wait for astronomical dark and for the target to rise, unpark, center, autofocus, guide, image with dithering, then stop guiding, close the cover, park or home, and warm. With Sequencer Powerups installed, a roof closure stops guiding, parks, and resumes once safe. To change how nights run, patch the rig's `session` with mc_observatory_config_patch; don't vary it per target. Show the user the returned `outline`.",
+            "description": "Load a sequence for one target without starting it: pass `saved` to load a saved sequence, or `target` to build one. You choose only the target, framing and exposures. The node builds the rest of the night the same way every time, from the rig's `session` settings and the equipment NINA has: connect, wait until safe, find home or park, flat panel light off and cover open, cool, wait for astronomical dark and for the target to rise, unpark, center, autofocus, guide, image with dithering, then stop guiding, close the cover, park or home, and warm. With Sequencer Powerups installed, a roof closure stops guiding, parks, and resumes once safe. To change how nights run, update the rig's `session` with mc_observatory_session_update; don't vary it per target. Show the user the returned `outline`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -189,17 +184,6 @@ pub fn node_mcp_tools() -> Value {
                     "action": { "type": "string" }
                 },
                 "additionalProperties": true
-            }
-        },
-        {
-            "name": "mc_observatory_camera_server",
-            "description": "Manage this node's pier camera server (status, download, devices, start, stop).",
-            "inputSchema": {
-                "type": "object",
-                "required": ["action"],
-                "properties": {
-                    "action": { "type": "string", "enum": ["status", "start", "stop", "download", "devices"] }
-                }
             }
         }
     ])
@@ -341,32 +325,20 @@ async fn call_node_tool(
             let report = rig.discover().await?;
             serde_json::to_value(report).map_err(|e| e.to_string())
         }
-        "mc_observatory_auto_setup" => {
-            let replace = args.get("replace").and_then(|v| v.as_bool()) == Some(true);
-            let res = rig.auto_setup(replace).await?;
-            serde_json::to_value(res).map_err(|e| e.to_string())
-        }
         "mc_observatory_config_get" => {
             let cfg = rig.get_config().await?;
             serde_json::to_value(json!({ "observatory": cfg.observatory })).map_err(|e| e.to_string())
         }
-        "mc_observatory_config_patch" => {
-            let patch = args
-                .get("patch")
+        "mc_observatory_session_update" => {
+            let target_rig = resolve_mcp_rig(rig, args.get("rig"), false).await?;
+            let session_patch = args
+                .get("session")
                 .cloned()
-                .ok_or_else(|| "`patch` object is required.".to_string())?;
-            let updated = rig.patch_observatory(patch).await?;
-            serde_json::to_value(json!({ "observatory": updated })).map_err(|e| e.to_string())
-        }
-        "mc_observatory_camera_server" => {
-            let raw_action = args
-                .get("action")
-                .cloned()
-                .ok_or_else(|| "`action` is required.".to_string())?;
-            let action: ObservatoryCameraServerAction =
-                serde_json::from_value(raw_action).map_err(|e| e.to_string())?;
-            let status = rig.camera_server(action).await?;
-            serde_json::to_value(status).map_err(|e| e.to_string())
+                .ok_or_else(|| "`session` object is required.".to_string())?;
+            let (rig_id, session) = rig
+                .update_nina_session(target_rig.as_deref(), session_patch)
+                .await?;
+            Ok(json!({ "rigId": rig_id, "session": session }))
         }
         "mc_observatory_status" => {
             let target_rig = resolve_mcp_rig(rig, args.get("rig"), true).await?;

@@ -33,8 +33,6 @@ export function PierCameraSettingsCard() {
   const [message, setMessage] = React.useState<{ ok: boolean; text: string } | null>(null);
   const [advanced, setAdvanced] = React.useState(false);
   const [rtspUrl, setRtspUrl] = React.useState(config?.pierCameraRtspUrl ?? "");
-  const [executablePath, setExecutablePath] = React.useState(cameraServer?.executablePath ?? "");
-  const [sdkPath, setSdkPath] = React.useState(cameraServer?.sdkPath ?? "");
 
   const runAction = React.useCallback(
     async (action: ObservatoryCameraServerAction) => {
@@ -201,24 +199,10 @@ export function PierCameraSettingsCard() {
                 placeholder="rtsp://127.0.0.1:8554/piercam (the node's own server)"
               />
             </View>
-            <View className="gap-1">
-              <Label>Camera server executable</Label>
-              <Input
-                value={executablePath}
-                onChangeText={setExecutablePath}
-                autoCapitalize="none"
-                placeholder="astrocam-rtsp"
-              />
-            </View>
-            <View className="gap-1">
-              <Label>Camera SDK location (ZWO ASICamera2)</Label>
-              <Input
-                value={sdkPath}
-                onChangeText={setSdkPath}
-                autoCapitalize="none"
-                placeholder="Found automatically from NINA when empty"
-              />
-            </View>
+            <Text className="text-xs text-muted-foreground">
+              Custom camera server binary or ZWO SDK paths are configured locally in config.json on
+              the rig PC.
+            </Text>
             <View className="flex-row items-center gap-2">
               <Switch
                 checked={cameraServer.autoWhiteBalance}
@@ -233,13 +217,7 @@ export function PierCameraSettingsCard() {
                 size="sm"
                 disabled={busy !== null}
                 onPress={() =>
-                  void saveCameraServer(
-                    {
-                      executablePath: executablePath.trim() || "astrocam-rtsp",
-                      sdkPath: sdkPath.trim(),
-                    },
-                    { pierCameraRtspUrl: rtspUrl.trim() },
-                  )
+                  void saveCameraServer({}, { pierCameraRtspUrl: rtspUrl.trim() })
                 }
               >
                 <Text>Save</Text>

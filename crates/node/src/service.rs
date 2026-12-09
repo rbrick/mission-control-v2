@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,7 +13,9 @@ use crate::astronomy::{
 use crate::camera::{CameraManager, CameraStreamSubscription};
 use crate::camera::rtsp::PierCameraError;
 use crate::config::{
-    load_node_config, save_node_config, update_node_observatory_settings, NodeServerConfig,
+    is_safe_local_executable_path, is_valid_nina_profile_id, load_node_config,
+    merge_observatory_settings, save_node_config, validate_remote_observatory_patch,
+    NodeServerConfig,
 };
 use crate::discovery::{
     detect_nina_executables, discover_local_observatories, list_nina_profiles,
@@ -216,9 +218,82 @@ impl RigService {
     }
 
     pub async fn patch_observatory(&self, patch: serde_json::Value) -> Result<ObservatorySettings, String> {
-        let updated = update_node_observatory_settings(&self.base_dir, patch).await?;
+        let current = load_node_config(&self.base_dir).await?;
+        let next = merge_observatory_settings(&current.observatory, patch)?;
+        let needs_nina_detect = next.rigs.iter().any(|rig| match rig {
+            RigConfig::Nina {
+                id,
+                executable_path,
+                ..
+            } if !executable_path.is_empty() => {
+                let prev = current.observatory.rigs.iter().find_map(|existing| match existing {
+                    RigConfig::Nina {
+                        id: eid,
+                        executable_path: epath,
+                        ..
+                    } if eid == id => Some(epath.as_str()),
+                    _ => None,
+                });
+                prev != Some(executable_path.as_str())
+            }
+            _ => false,
+        });
+        let detected = if needs_nina_detect {
+            self.detect().await
+        } else {
+            Vec::new()
+        };
+        validate_remote_observatory_patch(&current.observatory, &next, &detected)?;
+        let updated = save_node_config(
+            &self.base_dir,
+            NodeServerConfig {
+                version: 1,
+                token: current.token,
+                observatory: next,
+            },
+        )
+        .await?;
         self.prune_stale_indi_drivers(&updated.observatory).await;
         Ok(updated.observatory)
+    }
+
+    pub async fn update_nina_session(
+        &self,
+        rig_id: Option<&str>,
+        patch: serde_json::Value,
+    ) -> Result<(String, RigSessionConfig), String> {
+        let patch_map = patch
+            .as_object()
+            .ok_or_else(|| "`session` must be an object.".to_string())?;
+        let mut config = load_node_config(&self.base_dir).await?;
+        let target_id = Self::resolve_rig(&config.observatory, rig_id)
+            .map_err(|e| e.detail().to_string())?
+            .id()
+            .to_string();
+        let target_rig = config
+            .observatory
+            .rigs
+            .iter_mut()
+            .find(|r| r.id() == target_id)
+            .ok_or_else(|| format!("Unknown rig \"{target_id}\"."))?;
+        let RigConfig::Nina { session, .. } = target_rig else {
+            return Err("Only NINA rigs have session settings.".into());
+        };
+        let mut merged = serde_json::to_value(&*session)
+            .map_err(|e| e.to_string())?
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        for (key, value) in patch_map {
+            merged.insert(key.clone(), value.clone());
+        }
+        let next_session: RigSessionConfig =
+            serde_json::from_value(serde_json::Value::Object(merged))
+                .map_err(|e| e.to_string())?;
+        next_session.validate()?;
+        *session = next_session.clone();
+        save_node_config(&self.base_dir, config).await?;
+        Ok((target_id, next_session))
     }
 
     pub async fn list_rigs(&self) -> Vec<ObservatoryRigSummary> {
@@ -392,6 +467,25 @@ impl RigService {
                 "start NINA",
                 "NINA is not running. Start it, or set its executable location in rig settings.",
             ));
+        }
+        if !is_safe_local_executable_path(executable_path)
+            || !Path::new(executable_path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("NINA.exe"))
+        {
+            return Err(DriverError::refused(
+                "start NINA",
+                "NINA executablePath must point to a local NINA.exe binary.",
+            ));
+        }
+        if let Some(pid) = profile_id {
+            if !is_valid_nina_profile_id(pid) {
+                return Err(DriverError::refused(
+                    "start NINA",
+                    "Invalid NINA profileId.",
+                ));
+            }
         }
         if !tokio::fs::metadata(executable_path)
             .await

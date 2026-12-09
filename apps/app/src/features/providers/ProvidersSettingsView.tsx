@@ -383,13 +383,13 @@ export function ProvidersSettingsView({ currentRigId }: { readonly currentRigId?
                 </View>
               </View>
               <View className="gap-1.5">
-                <Label>NINA Executable Path (optional)</Label>
+                <Label>NINA Executable Path (auto-detected)</Label>
                 <View className="flex-row gap-2">
                   <Input
                     className="flex-1"
                     value={ninaExe}
-                    onChangeText={setNinaExe}
-                    placeholder="C:\Program Files\N.I.N.A...\NINA.exe"
+                    editable={false}
+                    placeholder="Use Detect to locate NINA.exe on this node"
                     autoCapitalize="none"
                   />
                   <Button variant="outline" size="sm" disabled={busy} onPress={() => void handleDetectNina()}>
@@ -399,6 +399,9 @@ export function ProvidersSettingsView({ currentRigId }: { readonly currentRigId?
                     <Text>Load Profiles</Text>
                   </Button>
                 </View>
+                <Text className="text-xs text-muted-foreground">
+                  Custom executable paths are edited locally in config.json on the rig PC.
+                </Text>
               </View>
               {ninaProfiles && ninaProfiles.length > 0 ? (
                 <View className="gap-1.5">

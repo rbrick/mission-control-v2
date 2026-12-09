@@ -13,15 +13,17 @@ function Field({
   label,
   value,
   onChange,
+  editable = true,
 }: {
   readonly label: string;
   readonly value: string;
   readonly onChange: (next: string) => void;
+  readonly editable?: boolean;
 }) {
   return (
     <View className="min-w-32 flex-1 gap-1">
       <Label>{label}</Label>
-      <Input value={value} onChangeText={onChange} autoCapitalize="none" />
+      <Input value={value} onChangeText={onChange} autoCapitalize="none" editable={editable} />
     </View>
   );
 }
@@ -53,7 +55,7 @@ export function RigEditForm({
   const [port, setPort] = React.useState(rig.provider === "ascom" ? "" : String(rig.port));
   const [baseUrl, setBaseUrl] = React.useState(rig.provider === "ascom" ? rig.baseUrl : "");
   const [profileId, setProfileId] = React.useState(rig.provider === "nina" ? rig.profileId : "");
-  const [executablePath, setExecutablePath] = React.useState(
+  const [executablePath] = React.useState(
     rig.provider === "nina" ? rig.executablePath : "",
   );
   const [autoStart, setAutoStart] = React.useState(rig.provider === "nina" ? rig.autoStart : false);
@@ -104,9 +106,14 @@ export function RigEditForm({
         )}
       </View>
       {rig.provider === "nina" ? (
-        <View className="flex-row flex-wrap gap-2">
-          <Field label="Profile id" value={profileId} onChange={setProfileId} />
-          <Field label="NINA.exe path" value={executablePath} onChange={setExecutablePath} />
+        <View className="gap-1">
+          <View className="flex-row flex-wrap gap-2">
+            <Field label="Profile id" value={profileId} onChange={setProfileId} />
+            <Field label="NINA.exe path" value={executablePath} onChange={() => undefined} editable={false} />
+          </View>
+          <Text className="text-xs text-muted-foreground">
+            Custom NINA.exe paths are edited locally in config.json on the rig PC.
+          </Text>
         </View>
       ) : null}
       <View className="flex-row flex-wrap gap-x-5 gap-y-2">

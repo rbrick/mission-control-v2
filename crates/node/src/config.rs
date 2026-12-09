@@ -7,7 +7,7 @@ use subtle::ConstantTimeEq;
 use tokio::fs;
 use uuid::Uuid;
 
-use crate::types::ObservatorySettings;
+use crate::types::{ObservatorySettings, RigConfig};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -190,14 +190,34 @@ pub async fn save_node_config(
     Ok(normalized)
 }
 
-pub async fn update_node_observatory_settings(
-    base_dir: &Path,
+pub fn is_valid_nina_profile_id(id: &str) -> bool {
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    trimmed.len() <= 128
+        && !trimmed.starts_with('-')
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+pub fn is_safe_local_executable_path(path: &str) -> bool {
+    let trimmed = path.trim();
+    !trimmed.is_empty()
+        && !trimmed.starts_with('-')
+        && !trimmed.starts_with("\\\\")
+        && !trimmed.starts_with("//")
+        && !trimmed.bytes().any(|b| matches!(b, b'\0' | b'\r' | b'\n'))
+}
+
+pub fn merge_observatory_settings(
+    current: &ObservatorySettings,
     patch: serde_json::Value,
-) -> Result<NodeServerConfig, String> {
-    let current = load_node_config(base_dir).await?;
+) -> Result<ObservatorySettings, String> {
     let next_value = match patch {
         serde_json::Value::Object(patch_map) => {
-            let mut merged = serde_json::to_value(&current.observatory)
+            let mut merged = serde_json::to_value(current)
                 .map_err(|err| err.to_string())?
                 .as_object()
                 .cloned()
@@ -212,6 +232,81 @@ pub async fn update_node_observatory_settings(
     let mut observatory: ObservatorySettings =
         serde_json::from_value(next_value).map_err(|err| err.to_string())?;
     observatory.normalize_and_validate()?;
+    Ok(observatory)
+}
+
+pub fn validate_remote_observatory_patch(
+    current: &ObservatorySettings,
+    next: &ObservatorySettings,
+    detected_nina_exes: &[String],
+) -> Result<(), String> {
+    if next.camera_server.executable_path != current.camera_server.executable_path
+        && !matches!(next.camera_server.executable_path.as_str(), "" | "astrocam-rtsp")
+    {
+        return Err(
+            "cameraServer.executablePath can only be changed locally in config.json on the rig PC."
+                .into(),
+        );
+    }
+    if next.camera_server.sdk_path != current.camera_server.sdk_path
+        && !next.camera_server.sdk_path.is_empty()
+    {
+        return Err(
+            "cameraServer.sdkPath can only be changed locally in config.json on the rig PC."
+                .into(),
+        );
+    }
+    let dev = next.camera_server.device_id.as_str();
+    if dev.starts_with('-') || dev.bytes().any(|b| matches!(b, b'\0' | b'\r' | b'\n')) {
+        return Err("cameraServer.deviceId is invalid.".into());
+    }
+
+    for rig in &next.rigs {
+        if let RigConfig::Nina {
+            id,
+            executable_path,
+            profile_id,
+            ..
+        } = rig
+        {
+            if !is_valid_nina_profile_id(profile_id) {
+                return Err("NINA profileId contains invalid characters.".into());
+            }
+            let prev_exe = current.rigs.iter().find_map(|r| match r {
+                RigConfig::Nina {
+                    id: prev_id,
+                    executable_path: prev_path,
+                    ..
+                } if prev_id == id => Some(prev_path.as_str()),
+                _ => None,
+            });
+            if !executable_path.is_empty() && prev_exe != Some(executable_path.as_str()) {
+                let matches_detected = is_safe_local_executable_path(executable_path)
+                    && detected_nina_exes.iter().any(|d| {
+                        if cfg!(windows) {
+                            d.eq_ignore_ascii_case(executable_path)
+                        } else {
+                            d == executable_path
+                        }
+                    });
+                if !matches_detected {
+                    return Err(
+                        "NINA executablePath must be empty or match a locally detected NINA.exe installation."
+                            .into(),
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub async fn update_node_observatory_settings(
+    base_dir: &Path,
+    patch: serde_json::Value,
+) -> Result<NodeServerConfig, String> {
+    let current = load_node_config(base_dir).await?;
+    let observatory = merge_observatory_settings(&current.observatory, patch)?;
     save_node_config(
         base_dir,
         NodeServerConfig {
@@ -269,5 +364,74 @@ mod tests {
             rotated.observatory.pier_camera_rtsp_url,
             "rtsp://127.0.0.1:8554/piercam"
         );
+    }
+
+    #[test]
+    fn remote_patch_rejects_arbitrary_executables_and_sdks() {
+        let mut current = ObservatorySettings::default();
+        current.rigs.push(RigConfig::Nina {
+            id: "nina-1".into(),
+            name: "NINA".into(),
+            host: "127.0.0.1".into(),
+            port: 1888,
+            executable_path: r"C:\LocalCustom\NINA.exe".into(),
+            profile_id: "prof-1".into(),
+            auto_start: false,
+            session: Default::default(),
+        });
+        let detected = vec![r"C:\Program Files\N.I.N.A\NINA.exe".to_string()];
+
+        // Unrelated update preserving existing locally configured executable path succeeds.
+        let keep_existing = merge_observatory_settings(
+            &current,
+            serde_json::json!({ "pierCameraRtspUrl": "rtsp://127.0.0.1:8554/cam" }),
+        )
+        .unwrap();
+        assert!(validate_remote_observatory_patch(&current, &keep_existing, &detected).is_ok());
+
+        // Switching NINA executablePath to a locally detected binary succeeds.
+        let mut with_detected = current.clone();
+        if let RigConfig::Nina { executable_path, .. } = &mut with_detected.rigs[0] {
+            *executable_path = r"C:\Program Files\N.I.N.A\NINA.exe".into();
+        }
+        assert!(validate_remote_observatory_patch(&current, &with_detected, &detected).is_ok());
+
+        // Arbitrary cameraServer.executablePath is refused.
+        let bad_cam_exe = merge_observatory_settings(
+            &current,
+            serde_json::json!({ "cameraServer": { "executablePath": "powershell.exe" } }),
+        )
+        .unwrap();
+        assert!(validate_remote_observatory_patch(&current, &bad_cam_exe, &detected).is_err());
+
+        // Arbitrary cameraServer.sdkPath is refused.
+        let bad_sdk = merge_observatory_settings(
+            &current,
+            serde_json::json!({ "cameraServer": { "sdkPath": r"\\evil\share\evil.dll" } }),
+        )
+        .unwrap();
+        assert!(validate_remote_observatory_patch(&current, &bad_sdk, &detected).is_err());
+
+        // Flag-like cameraServer.deviceId is refused.
+        let bad_device = merge_observatory_settings(
+            &current,
+            serde_json::json!({ "cameraServer": { "deviceId": "--evil-flag" } }),
+        )
+        .unwrap();
+        assert!(validate_remote_observatory_patch(&current, &bad_device, &detected).is_err());
+
+        // Arbitrary NINA executablePath (or UNC path) is refused.
+        let mut bad_nina_exe = current.clone();
+        if let RigConfig::Nina { executable_path, .. } = &mut bad_nina_exe.rigs[0] {
+            *executable_path = r"C:\Windows\System32\cmd.exe".into();
+        }
+        assert!(validate_remote_observatory_patch(&current, &bad_nina_exe, &detected).is_err());
+
+        // Invalid NINA profileId (flag injection / whitespace) is refused.
+        let mut bad_profile = current.clone();
+        if let RigConfig::Nina { profile_id, .. } = &mut bad_profile.rigs[0] {
+            *profile_id = "--malicious".into();
+        }
+        assert!(validate_remote_observatory_patch(&current, &bad_profile, &detected).is_err());
     }
 }
