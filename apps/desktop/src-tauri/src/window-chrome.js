@@ -61,6 +61,12 @@
         <div class="drag"><span class="logo" aria-hidden="true">__TELESCOPE_MARK__</span>Discovery</div>
         ${controlsOnLeft ? BUTTON_HTML.connection : BUTTON_HTML.connection + rightControls}
       </header>`;
+    // Size the mark with attributes too, so it stays small even if a CSP blocks the styles above.
+    const mark = shadow.querySelector(".logo svg");
+    if (mark) {
+      mark.setAttribute("width", "20");
+      mark.setAttribute("height", "20");
+    }
     shadow.querySelector(".drag").addEventListener("mousedown", (event) => {
       if (event.button !== 0) return;
       event.preventDefault();
