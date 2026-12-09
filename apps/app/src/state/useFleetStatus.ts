@@ -23,8 +23,8 @@ export interface FleetRig {
  * Every rig on every paired rig PC, each with its latest status. The active rig reuses the
  * status the rig page already polls rather than asking twice.
  */
-export function useFleetStatus(): ReadonlyArray<FleetRig> {
-  const { server, nodes, activeRigKey, status: activeStatus } = useNode();
+export function useFleetStatus(enabled: boolean): ReadonlyArray<FleetRig> {
+  const { server, nodes, activeRigKey, status: activeStatus, statusError: activeError } = useNode();
   const [statuses, setStatuses] = React.useState<
     ReadonlyMap<string, { status: ObservatoryStatus | null; error: string | null }>
   >(() => new Map());
@@ -47,13 +47,19 @@ export function useFleetStatus(): ReadonlyArray<FleetRig> {
       }));
     });
   }, [server, nodes]);
+  const polling = React.useRef({ rigs, activeRigKey });
+  polling.current = { rigs, activeRigKey };
+  const hasRigs = rigs.length > 0;
 
   React.useEffect(() => {
-    if (rigs.length === 0) return;
+    if (!enabled || !hasRigs) return;
     const abort = new AbortController();
+    const pending = new Set<string>();
     const poll = () => {
+      const { rigs, activeRigKey } = polling.current;
       for (const rig of rigs) {
-        if (rig.unreachable) continue;
+        if (rig.unreachable || rig.key === activeRigKey || pending.has(rig.key)) continue;
+        pending.add(rig.key);
         rig.client
           .status(rig.rigId, abort.signal)
           .then((status) => ({ status, error: null }))
@@ -61,7 +67,8 @@ export function useFleetStatus(): ReadonlyArray<FleetRig> {
           .then((next) => {
             if (abort.signal.aborted) return;
             setStatuses((prev) => new Map(prev).set(rig.key, next));
-          });
+          })
+          .finally(() => pending.delete(rig.key));
       }
     };
     poll();
@@ -70,10 +77,12 @@ export function useFleetStatus(): ReadonlyArray<FleetRig> {
       abort.abort();
       clearInterval(timer);
     };
-  }, [rigs]);
+  }, [server, enabled, hasRigs]);
 
   return rigs.map(({ unreachable, ...rig }) => {
-    const live = rig.key === activeRigKey && activeStatus ? { status: activeStatus, error: null } : statuses.get(rig.key);
+    const live = rig.key === activeRigKey && (activeStatus || activeError)
+      ? { status: activeStatus, error: activeError }
+      : statuses.get(rig.key);
     return {
       ...rig,
       status: unreachable ? null : live?.status ?? null,

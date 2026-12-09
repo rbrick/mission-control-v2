@@ -859,11 +859,13 @@ impl ObservatoryDriver for IndiDriver {
                     kind,
                     connected: Self::get_switch(&reg, Some(name.as_str()), "CONNECTION", "CONNECT"),
                     name: name.clone(),
+                    configured: None,
                 },
                 _ => DeviceState {
                     kind,
                     connected: false,
                     name: String::new(),
+                    configured: None,
                 },
             })
             .collect();

@@ -2,6 +2,7 @@ import {
   parseAgentStreamChunk,
   type AgentLoginSession,
   type AgentPromptRequest,
+  type AgentModel,
   type AgentPromptResponse,
   type AgentProviderKind,
   type AgentProviderStatus,
@@ -319,6 +320,7 @@ export interface ServerClient {
   readonly listAgentProviders: (
     signal?: AbortSignal,
   ) => Promise<{ readonly providers: ReadonlyArray<AgentProviderStatus> }>;
+  readonly listAgentModels: (provider: AgentProviderKind, signal?: AbortSignal) => Promise<{ readonly models: ReadonlyArray<AgentModel> }>;
   readonly startAgentLogin: (provider: AgentProviderKind) => Promise<AgentLoginSession>;
   readonly getAgentLogin: (
     sessionId: string,
@@ -352,6 +354,7 @@ export function createServerClient(options: MissionControlClientOptions): Server
         baseUrl: `${baseUrl}/api/nodes/${encodeURIComponent(nodeId)}`,
       }),
     listAgentProviders: (signal) => requestJson("GET", "/api/agents/providers", { signal }),
+    listAgentModels: (provider, signal) => requestJson("GET", `/api/agents/providers/${provider}/models`, { signal }),
     startAgentLogin: (provider) =>
       requestJson("POST", "/api/agents/login", {
         body: { provider },

@@ -200,7 +200,7 @@ export function RigView({
   readonly onBack: () => void;
   readonly onAsk: (prompt: string) => void;
 }) {
-  const { nodes, activeNodeId, activeRigId, status, statusError } = useNode();
+  const { nodes, activeNodeId, activeRigId, status, statusError, statusLoading } = useNode();
   const [tab, setTab] = React.useState<RigTab>("live");
   const node = nodes?.find((n) => n.id === activeNodeId);
   const summary = node?.rigs.find((r) => r.id === (activeRigId ?? status?.rigId));
@@ -254,7 +254,9 @@ export function RigView({
       </View>
 
       {tab === "live" ? (
-        !status ? null : setupNeeded ? (
+        !status ? (
+          statusLoading ? <Text className="text-sm text-muted-foreground">Loading rig status…</Text> : null
+        ) : setupNeeded ? (
           <View className={cn("gap-4", wide && "flex-row items-start")}>
             <View className={cn(wide && "flex-[3]")}>
               <RigSetupCard status={status} onConfigure={() => setTab("settings")} />
@@ -266,13 +268,13 @@ export function RigView({
             ) : null}
           </View>
         ) : (
-          <View className={cn("gap-4", wide && "flex-row items-start")}>
+          <View className={cn("gap-4", wide && "flex-row-reverse items-start")}>
+            <View className={cn(wide && "flex-[2]")}>
+              <EquipmentCard status={status} onSetUp={() => setTab("settings")} />
+            </View>
             <View className={cn("gap-4", wide && "flex-[3]")}>
               <LiveFrameCard status={status} onOpenPlan={() => setTab("plan")} />
               <GuideGraphCard />
-            </View>
-            <View className={cn(wide && "flex-[2]")}>
-              <EquipmentCard status={status} onSetUp={() => setTab("settings")} />
             </View>
           </View>
         )

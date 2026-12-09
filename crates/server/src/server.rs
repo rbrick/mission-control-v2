@@ -335,6 +335,17 @@ async fn agents_providers_handler(State(state): State<AppState>) -> Response {
     json_ok(json!({ "providers": agents.list_providers().await }))
 }
 
+async fn agents_models_handler(State(state): State<AppState>, AxumPath(provider): AxumPath<AgentProviderKind>) -> Response {
+    let agents = match require_agents(&state) {
+        Ok(agents) => agents,
+        Err(response) => return response,
+    };
+    match agents.list_models(provider).await {
+        Ok(models) => json_ok(json!({ "models": models })),
+        Err(detail) => json_error(StatusCode::BAD_GATEWAY, "models_unavailable", &detail),
+    }
+}
+
 #[derive(Deserialize)]
 struct AgentProviderBody {
     provider: AgentProviderKind,
@@ -467,6 +478,7 @@ pub async fn start_server(opts: ServerOptions) -> Result<StartedServer, String> 
         .route("/api/nodes/{id}", delete(forget_node_handler))
         .route("/api/nodes/{id}/{*path}", any(relay_handler))
         .route("/api/agents/providers", get(agents_providers_handler))
+        .route("/api/agents/providers/{provider}/models", get(agents_models_handler))
         .route("/api/agents/login", post(agents_login_handler))
         .route(
             "/api/agents/login/{session_id}",

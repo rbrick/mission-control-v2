@@ -1255,6 +1255,20 @@ impl ObservatoryImageQueue {
     }
 }
 
+const NINA_EQUIPMENT: [(DeviceKind, &str, &str); 11] = [
+    (DeviceKind::Mount, "Mount", "TelescopeSettings"),
+    (DeviceKind::Camera, "Camera", "CameraSettings"),
+    (DeviceKind::FilterWheel, "FilterWheel", "FilterWheelSettings"),
+    (DeviceKind::Focuser, "Focuser", "FocuserSettings"),
+    (DeviceKind::FlatPanel, "FlatDevice", "FlatDeviceSettings"),
+    (DeviceKind::Rotator, "Rotator", "RotatorSettings"),
+    (DeviceKind::Guider, "Guider", "GuiderSettings"),
+    (DeviceKind::Dome, "Dome", "DomeSettings"),
+    (DeviceKind::Switch, "Switch", "SwitchSettings"),
+    (DeviceKind::Weather, "WeatherData", "WeatherDataSettings"),
+    (DeviceKind::SafetyMonitor, "SafetyMonitor", "SafetyMonitorSettings"),
+];
+
 pub struct NinaDriver {
     base_url: String,
     root: String,
@@ -1263,6 +1277,36 @@ pub struct NinaDriver {
 }
 
 impl NinaDriver {
+    async fn equipment_status(&self) -> Result<[Value; NINA_EQUIPMENT.len()], DriverError> {
+        if let Ok(Ok(info)) = tokio::time::timeout(
+            Duration::from_secs(1),
+            self.call("read equipment", "/equipment/info"),
+        )
+        .await
+        {
+            if NINA_EQUIPMENT.iter().all(|&(_, key, _)| info.get(key).is_some_and(Value::is_object)) {
+                return Ok(NINA_EQUIPMENT.map(|(_, key, _)| info[key].clone()));
+            }
+        }
+
+        // Older versions of the plugin only expose per-device reads.
+        let results = futures_util::future::join_all(NINA_EQUIPMENT.map(|(kind, _, _)| async move {
+            let path = format!("/equipment/{}/info", device_slug(kind));
+            match kind {
+                DeviceKind::Mount | DeviceKind::Camera | DeviceKind::FilterWheel | DeviceKind::SafetyMonitor => {
+                    self.call("status", &path).await
+                }
+                _ => self.read_optional(&path, Value::Null).await,
+            }
+        }))
+        .await;
+        let mut equipment = std::array::from_fn(|_| Value::Null);
+        for (slot, result) in equipment.iter_mut().zip(results) {
+            *slot = result?;
+        }
+        Ok(equipment)
+    }
+
     pub fn new(base_url: impl Into<String>) -> Self {
         let raw = base_url.into();
         let trimmed = raw.trim_end_matches('/').to_string();
@@ -1427,54 +1471,17 @@ impl ObservatoryDriver for NinaDriver {
     }
 
     async fn status(&self) -> Result<DriverStatus, DriverError> {
-        let fallback_disconnected = serde_json::json!({ "Connected": false });
         let img_params = [("all", "true".to_string())];
         let prof_params = [("active", "true".to_string())];
-        let (
-            mount_res,
-            camera_res,
-            wheel_res,
-            focuser_res,
-            flat_res,
-            safety_res,
-            other_res,
-            seq_res,
-            imgs_res,
-            profile_res,
-        ) = tokio::join!(
-            self.call("status", "/equipment/mount/info"),
-            self.call("status", "/equipment/camera/info"),
-            self.call("status", "/equipment/filterwheel/info"),
-            self.read_optional("/equipment/focuser/info", fallback_disconnected.clone()),
-            self.read_optional("/equipment/flatdevice/info", fallback_disconnected.clone()),
-            self.call("status", "/equipment/safetymonitor/info"),
-            futures_util::future::join_all([
-                (DeviceKind::Rotator, "rotator"),
-                (DeviceKind::Guider, "guider"),
-                (DeviceKind::Dome, "dome"),
-                (DeviceKind::Switch, "switch"),
-                (DeviceKind::Weather, "weather"),
-            ].into_iter().map(|(kind, slug)| {
-                let path = format!("/equipment/{slug}/info");
-                let fb = fallback_disconnected.clone();
-                async move {
-                    let info = self.read_optional(&path, fb).await?;
-                    let (connected, name) = Self::connected_name(&info);
-                    Ok::<DeviceState, DriverError>(DeviceState { kind, connected, name })
-                }
-            })),
+        let (equipment, seq_res, imgs_res, profile_res) = tokio::join!(
+            self.equipment_status(),
             self.call("read sequence", "/sequence/json"),
             self.call_params("read images", "/image-history", &img_params),
             self.call_params("read profile", "/profile/show", &prof_params),
         );
 
-        let mount = mount_res?;
-        let camera = camera_res?;
-        let filter_wheel = wheel_res?;
-        let focuser = focuser_res?;
-        let flat_panel = flat_res?;
-        let safety = safety_res?;
-        let others: Vec<DeviceState> = other_res.into_iter().collect::<Result<Vec<_>, _>>()?;
+        let equipment = equipment?;
+        let [mount, camera, filter_wheel, focuser, flat_panel, .., safety] = &equipment;
 
         let sequence = seq_res.ok().and_then(|v| sequence_activity(&v));
         let recent_images = imgs_res
@@ -1492,7 +1499,8 @@ impl ObservatoryDriver for NinaDriver {
             })
             .unwrap_or_default();
 
-        let (profile_focal_mm, profile_site) = match profile_res.ok() {
+        let profile = profile_res.ok();
+        let (profile_focal_mm, profile_site) = match profile.as_ref() {
             Some(prof) => {
                 let fl = prof
                     .get("TelescopeSettings")
@@ -1518,12 +1526,24 @@ impl ObservatoryDriver for NinaDriver {
             None => (None, None),
         };
 
-        let (mount_conn, mount_name) = Self::connected_name(&mount);
-        let (cam_conn, cam_name) = Self::connected_name(&camera);
-        let (fw_conn, fw_name) = Self::connected_name(&filter_wheel);
-        let (foc_conn, foc_name) = Self::connected_name(&focuser);
-        let (flat_conn, flat_name) = Self::connected_name(&flat_panel);
-        let (safe_conn, safe_name) = Self::connected_name(&safety);
+        let devices: Vec<_> = NINA_EQUIPMENT.iter().zip(&equipment).map(|(&(kind, _, settings), info)| {
+            let (connected, name) = Self::connected_name(info);
+            let key = if kind == DeviceKind::Guider { "GuiderName" } else { "Id" };
+            let configured = profile
+                .as_ref()
+                .and_then(|profile| profile.get(settings))
+                .and_then(|settings| settings.get(key))
+                .and_then(Value::as_str)
+                .map(|id| !id.trim().is_empty() && !id.eq_ignore_ascii_case("No_Device"));
+            DeviceState { kind, connected, name, configured }
+        }).collect();
+        let mount_conn = devices[0].connected;
+        let cam_conn = devices[1].connected;
+        let cam_name = devices[1].name.clone();
+        let fw_conn = devices[2].connected;
+        let foc_conn = devices[3].connected;
+        let flat_conn = devices[4].connected;
+        let safe_conn = devices.last().is_some_and(|device| device.connected);
 
         let cam_x = camera.get("XSize").and_then(|v| v.as_f64()).filter(|n| n.is_finite() && *n > 0.0);
         let cam_y = camera.get("YSize").and_then(|v| v.as_f64()).filter(|n| n.is_finite() && *n > 0.0);
@@ -1533,16 +1553,6 @@ impl ObservatoryDriver for NinaDriver {
                 *self.sensor_width_px.lock().unwrap() = Some(x);
             }
         }
-
-        let mut devices = vec![
-            DeviceState { kind: DeviceKind::Mount, connected: mount_conn, name: mount_name },
-            DeviceState { kind: DeviceKind::Camera, connected: cam_conn, name: cam_name.clone() },
-            DeviceState { kind: DeviceKind::FilterWheel, connected: fw_conn, name: fw_name },
-            DeviceState { kind: DeviceKind::Focuser, connected: foc_conn, name: foc_name },
-            DeviceState { kind: DeviceKind::FlatPanel, connected: flat_conn, name: flat_name },
-        ];
-        devices.extend(others);
-        devices.push(DeviceState { kind: DeviceKind::SafetyMonitor, connected: safe_conn, name: safe_name });
 
         let mount_site = if mount_conn
             && !mount.get("SiteLatitude").is_none_or(Value::is_null)
@@ -2211,6 +2221,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn nina_reads_all_equipment_from_the_aggregate_endpoint() {
+        let app = Router::new().route("/v2/api/equipment/info", get(|| async {
+            let equipment: Map<String, Value> = NINA_EQUIPMENT.iter().map(|&(_, key, _)| {
+                (key.into(), serde_json::json!({ "Connected": key == "Mount" }))
+            }).collect();
+            Json(serde_json::json!({ "Success": true, "Response": equipment }))
+        }));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let driver = NinaDriver::new(format!("http://127.0.0.1:{port}"));
+        let equipment = driver.equipment_status().await.expect("aggregate equipment status");
+        assert_eq!(equipment[0]["Connected"], true);
+        assert_eq!(equipment[1]["Connected"], false);
+    }
+
+    #[tokio::test]
     async fn nina_driver_reads_status_and_loads_sequence() {
         let loaded = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
         let app = Router::new()
@@ -2228,7 +2256,7 @@ mod tests {
                 Json(serde_json::json!({"Success": true, "Response": {"Connected": true, "Name": "Safety", "IsSafe": true}}))
             }))
             .route("/v2/api/profile/show", get(|| async {
-                Json(serde_json::json!({"Success": true, "Response": {"TelescopeSettings": {"FocalLength": 400.0}, "AstrometrySettings": {"Latitude": 33.4, "Longitude": -112.1, "Elevation": 300.0}}}))
+                Json(serde_json::json!({"Success": true, "Response": {"TelescopeSettings": {"FocalLength": 400.0}, "FocuserSettings": {"Id": "test-focuser"}, "FlatDeviceSettings": {"Id": "No_Device"}, "AstrometrySettings": {"Latitude": 33.4, "Longitude": -112.1, "Elevation": 300.0}}}))
             }))
             .route("/v2/api/image-history", get(|| async { Json(serde_json::json!({"Success": true, "Response": []})) }))
             .route("/v2/api/sequence/json", get(|| async { Json(serde_json::json!({"Success": true, "Response": []})) }))
@@ -2256,6 +2284,11 @@ mod tests {
         assert_eq!(st.driver, "NINA");
         assert!((st.mount.ra_deg - 82.5).abs() < 1e-6);
         assert_eq!(st.filters, vec!["L", "Ha"]);
+        let focuser = st.devices.iter().find(|d| d.kind == DeviceKind::Focuser).unwrap();
+        assert!(!focuser.connected && focuser.name.is_empty());
+        assert_eq!(focuser.configured, Some(true));
+        let flat_panel = st.devices.iter().find(|d| d.kind == DeviceKind::FlatPanel).unwrap();
+        assert_eq!(flat_panel.configured, Some(false));
         assert_eq!(st.optics.unwrap().focal_length_mm, 400.0);
 
         driver.load_sequence(&m42_plan()).await.expect("load sequence");

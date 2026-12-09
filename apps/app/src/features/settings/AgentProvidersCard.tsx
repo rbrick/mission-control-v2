@@ -94,8 +94,7 @@ export function AgentProvidersCard() {
               <CardTitle>Assistant</CardTitle>
             </View>
             <CardDescription>
-              The assistant runs on your Mission Control server with your own Claude, Codex, OpenCode or
-              Gemini sign-in.
+              The assistant uses the harness accounts you sign into on your Mission Control server.
             </CardDescription>
           </View>
           <Button variant="outline" size="sm" disabled={loading} onPress={() => void loadProviders()}>

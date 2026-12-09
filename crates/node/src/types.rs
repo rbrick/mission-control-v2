@@ -119,6 +119,8 @@ pub struct DeviceState {
     pub kind: DeviceKind,
     pub connected: bool,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configured: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1138,6 +1140,7 @@ pub enum AgentProviderKind {
     Codex,
     Opencode,
     Gemini,
+    Antigravity,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1190,6 +1193,8 @@ pub struct AgentLoginSession {
 pub struct AgentPromptRequest {
     pub provider: AgentProviderKind,
     pub prompt: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rig_id: Option<String>,
     /// The provider's own conversation id from an earlier reply, to continue that conversation.

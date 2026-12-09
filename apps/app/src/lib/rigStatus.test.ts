@@ -41,6 +41,13 @@ describe("rig status", () => {
     expect(deviceReading("mount", online)).toBe("Tracking · Alt 54°");
   });
 
+  it("shows a configured device even when NINA reports a blank name while disconnected", () => {
+    const mount = { kind: "mount", connected: false, name: "", configured: true } as const;
+    const { present, missing } = splitDevices({ ...online, devices: [mount] });
+    expect(present).toEqual([mount]);
+    expect(missing).not.toContain("mount");
+  });
+
   it("ages timestamps in words", () => {
     const now = Date.parse("2026-01-01T12:00:00Z");
     expect(ago("2026-01-01T11:58:00Z", now)).toBe("2 min ago");

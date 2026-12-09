@@ -14,6 +14,7 @@ use tokio::sync::Mutex;
 use mission_control_node::config::load_node_config;
 use mission_control_node::server::{start_node_http_server, ServerOptions as NodeOptions};
 use mission_control_node::service::RigService;
+use mission_control_node::types::AgentProviderKind;
 use mission_control_server::agents::{
     AgentCommandResult, AgentExecutor, AgentProcessHandle, AgentService, GetServerUrlFn, GetTokenFn,
 };
@@ -38,6 +39,13 @@ impl AgentProcessHandle for MockProcessHandle {
 
 #[async_trait]
 impl AgentExecutor for MockExecutor {
+    async fn discover_models(&self, provider: AgentProviderKind, _executable: &str) -> Result<Vec<Value>, String> {
+        assert_eq!(provider, AgentProviderKind::Claude);
+        Ok(vec![
+            json!({"value": "sonnet", "displayName": "Sonnet 5.5", "description": "Everyday work"}),
+            json!({"value": "hidden", "displayName": "Hidden", "hidden": true}),
+        ])
+    }
     async fn resolve_executable(&self, candidates: &[&str]) -> Option<String> {
         if candidates.contains(&"claude") {
             Some("/usr/local/bin/claude".to_string())
@@ -109,6 +117,7 @@ impl AgentExecutor for MockExecutor {
         on_exit: Arc<dyn Fn(Option<i32>) + Send + Sync>,
     ) -> Box<dyn AgentProcessHandle> {
         assert!(args.contains(&"stream-json"), "streaming asks Claude for stream-json");
+        assert!(args.windows(2).any(|pair| pair == ["--model", "haiku"]));
         let lines = [
             json!({ "type": "system", "subtype": "init" }),
             json!({ "type": "stream_event", "event": { "type": "content_block_delta", "delta": { "type": "text_delta", "text": "Checking " } } }),
@@ -367,6 +376,17 @@ async fn pairs_nodes_relays_rigs_and_runs_agents_across_the_fleet() {
         "https://claude.ai/oauth/authorize?code=123"
     );
 
+    let model_list: Value = client
+        .get(format!("{}/api/agents/providers/claude/models", started.url))
+        .header("authorization", &auth_header)
+        .send()
+        .await.unwrap()
+        .error_for_status().unwrap()
+        .json().await.unwrap();
+    assert_eq!(model_list["models"], json!([
+        {"id": "sonnet", "name": "Sonnet 5.5", "description": "Everyday work"}
+    ]));
+
     let prompt_res: Value = client
         .post(format!("{}/api/agents/prompt", started.url))
         .header("authorization", &auth_header)
@@ -382,7 +402,7 @@ async fn pairs_nodes_relays_rigs_and_runs_agents_across_the_fleet() {
     let stream_res = client
         .post(format!("{}/api/agents/prompt/stream", started.url))
         .header("authorization", &auth_header)
-        .json(&json!({ "provider": "claude", "prompt": "How high is M42?" }))
+        .json(&json!({ "provider": "claude", "model": "haiku", "prompt": "How high is M42?" }))
         .send()
         .await
         .unwrap();

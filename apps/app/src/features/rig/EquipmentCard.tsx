@@ -233,71 +233,108 @@ export function EquipmentCard({
 }) {
   const { client, activeRigId, refreshStatus } = useNode();
   const [open, setOpen] = React.useState<ObservatoryDeviceKind | null>(null);
+  const [showOtherDevices, setShowOtherDevices] = React.useState(false);
   const [busy, setBusy] = React.useState<ObservatoryDeviceKind | "all" | null>(null);
+  const running = React.useRef(false);
   const [feedback, setFeedback] = React.useState<{ ok: boolean; text: string } | null>(null);
   const { present, missing } = splitDevices(status);
   const online = status.control.state === "online";
+  const nina = online && (status.provider === "nina" || status.control.driver.toLowerCase() === "nina");
+  // Older nodes and profiles that are temporarily unreadable omit configuration metadata.
+  const unverified = nina ? status.devices.filter((device) =>
+    device.configured === undefined && !device.connected && !device.name.trim()) : [];
+  const rows = [...present, ...unverified.filter((device) => device.kind === "mount" || showOtherDevices)];
 
-  const run = async (kind: ObservatoryDeviceKind | "all", command: ObservatoryEquipmentCommand, done: string) => {
-    if (!client) return;
+  const runCommands = async (
+    kind: ObservatoryDeviceKind | "all",
+    commands: ReadonlyArray<{ command: ObservatoryEquipmentCommand; label?: string }>,
+    done: string,
+  ) => {
+    if (!client || running.current) return;
+    running.current = true;
     setBusy(kind);
     setFeedback(null);
     try {
-      const res = await client.equipmentCommand(command, activeRigId);
-      setFeedback(res.ok ? { ok: true, text: res.message ?? done } : { ok: false, text: res.detail });
+      const failures: string[] = [];
+      let success = done;
+      for (const { command, label } of commands) {
+        try {
+          const res = await client.equipmentCommand(command, activeRigId);
+          if (!res.ok) failures.push(label ? `${label}: ${res.detail}` : res.detail);
+          else if (kind !== "all") success = res.message ?? done;
+        } catch (cause) {
+          const detail = cause instanceof Error ? cause.message : String(cause);
+          failures.push(label ? `${label}: ${detail}` : detail);
+        }
+      }
+      setFeedback(failures.length ? { ok: false, text: failures.join("\n") } : { ok: true, text: success });
       await refreshStatus();
-    } catch (cause) {
-      setFeedback({ ok: false, text: cause instanceof Error ? cause.message : String(cause) });
     } finally {
+      running.current = false;
       setBusy(null);
     }
   };
 
-  const connectAll = async () => {
-    for (const device of present.filter((d) => !d.connected)) {
-      await run("all", { target: "device", kind: device.kind, action: "connect" }, "Connected.");
-    }
-  };
+  const run = (kind: ObservatoryDeviceKind, command: ObservatoryEquipmentCommand, done: string) =>
+    runCommands(kind, [{ command }], done);
+  const disconnected = [...present.filter((device) => !device.connected), ...unverified];
 
   return (
     <View className="overflow-hidden rounded-2xl border border-border bg-card">
       <View className="flex-row items-center justify-between border-b border-border px-4 py-3">
         <Text className="text-sm font-semibold">Equipment</Text>
-        {online && present.some((d) => !d.connected) ? (
-          <Button variant="outline" size="sm" disabled={busy !== null} onPress={() => void connectAll()}>
-            <Text>{busy === "all" ? "Connecting…" : "Connect all"}</Text>
+        {online ? (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={busy !== null || disconnected.length === 0}
+            onPress={() => void runCommands("all", disconnected.map(({ kind }) => ({
+              label: DEVICE_LABEL[kind],
+              command: { target: "device", kind, action: "connect" },
+            })), "All equipment connected.")}
+          >
+            <Text>{busy === "all" ? "Connecting…" : "Connect All"}</Text>
           </Button>
         ) : null}
       </View>
 
-      {present.map((device) => {
+      {feedback ? (
+        <Text accessibilityLiveRegion="polite" className={cn("px-4 py-2 text-xs", feedback.ok ? "text-muted-foreground" : "text-destructive")}>
+          {feedback.text}
+        </Text>
+      ) : null}
+
+      {rows.map((device) => {
         const Icon = ICON[device.kind];
         const reading = device.connected ? deviceReading(device.kind, status) : "Disconnected";
         const expandable = device.connected && online && HAS_ACTIONS.has(device.kind);
         const isOpen = expandable && open === device.kind;
         return (
           <View key={device.kind} className={cn("border-b border-border", isOpen && "bg-muted/30")}>
-            <Pressable
-              onPress={() => {
-                if (expandable) setOpen(isOpen ? null : device.kind);
-              }}
-              className={cn("flex-row items-center gap-3 px-4 py-3", expandable && "web:hover:bg-muted/30")}
-            >
-              <View className="size-8 items-center justify-center rounded-lg bg-muted">
-                <Icon size={15} color="#a1a1aa" />
-              </View>
-              <View className="min-w-0 flex-1">
-                <Text className="text-sm font-medium" numberOfLines={1}>
-                  {DEVICE_LABEL[device.kind]}
-                  {reading ? <Text className="text-xs text-muted-foreground">{`  ${reading}`}</Text> : null}
-                </Text>
-                {device.name ? (
-                  <Text className="text-xs text-muted-foreground" numberOfLines={1}>
-                    {device.name}
+            <View className="flex-row items-center gap-3 px-4">
+              <Pressable
+                disabled={!expandable}
+                accessibilityRole={expandable ? "button" : undefined}
+                accessibilityState={expandable ? { expanded: isOpen } : undefined}
+                onPress={() => setOpen(isOpen ? null : device.kind)}
+                className={cn("min-w-0 flex-1 flex-row items-center gap-3 py-3", expandable && "web:hover:bg-muted/30")}
+              >
+                <View className="size-8 items-center justify-center rounded-lg bg-muted">
+                  <Icon size={15} color="#a1a1aa" />
+                </View>
+                <View className="min-w-0 flex-1">
+                  <Text className="text-sm font-medium" numberOfLines={1}>
+                    {DEVICE_LABEL[device.kind]}
+                    {reading ? <Text className="text-xs text-muted-foreground">{`  ${reading}`}</Text> : null}
                   </Text>
-                ) : null}
-              </View>
-              <Switch
+                  {device.name ? (
+                    <Text className="text-xs text-muted-foreground" numberOfLines={1}>
+                      {device.name}
+                    </Text>
+                  ) : null}
+                </View>
+              </Pressable>
+              {device.connected ? <Switch
                 checked={device.connected}
                 disabled={!online || busy !== null}
                 accessibilityLabel={`${device.connected ? "Disconnect" : "Connect"} ${DEVICE_LABEL[device.kind]}`}
@@ -308,8 +345,18 @@ export function EquipmentCard({
                     next ? "Connected." : "Disconnected.",
                   )
                 }
-              />
-            </Pressable>
+              /> : (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={!online || busy !== null}
+                  accessibilityLabel={`Connect ${DEVICE_LABEL[device.kind]}`}
+                  onPress={() => void run(device.kind, { target: "device", kind: device.kind, action: "connect" }, "Connected.")}
+                >
+                  <Text>{busy === device.kind ? "Connecting…" : "Connect"}</Text>
+                </Button>
+              )}
+            </View>
             {isOpen ? (
               <View className="flex-row flex-wrap gap-2 px-4 pb-3 pl-15">
                 <DeviceActions kind={device.kind} status={status} busy={busy !== null} run={(c, d) => void run(device.kind, c, d)} />
@@ -319,15 +366,23 @@ export function EquipmentCard({
         );
       })}
 
-      {feedback ? (
-        <Text className={cn("px-4 pt-3 text-xs", feedback.ok ? "text-muted-foreground" : "text-destructive")}>
-          {feedback.text}
-        </Text>
+      {unverified.some((device) => device.kind !== "mount") ? (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="ml-2 self-start"
+          accessibilityState={{ expanded: showOtherDevices }}
+          onPress={() => setShowOtherDevices(!showOtherDevices)}
+        >
+          <Text>{showOtherDevices ? "Hide other NINA devices" : "Show other NINA devices"}</Text>
+        </Button>
       ) : null}
 
       <View className="flex-row items-center justify-between gap-2 px-4 py-3">
         <Text className="flex-1 text-xs text-muted-foreground">
-          {missing.length > 0
+          {unverified.length > 0
+            ? "Connect All also tries devices whose setup NINA hasn’t reported."
+            : missing.length > 0 && unverified.length === 0
             ? `${missing.map((kind, i) => (i === 0 ? DEVICE_LABEL[kind] : DEVICE_LABEL[kind].toLowerCase())).join(", ")} not set up`
             : online
               ? "Tap a device for its controls"

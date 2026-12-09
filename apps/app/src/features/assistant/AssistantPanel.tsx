@@ -1,6 +1,7 @@
 import {
   agentToolLabel,
   type AgentChatTurn,
+  type AgentProviderKind,
   type AgentProviderStatus,
 } from "@mission-control/protocol/agents";
 import { ArrowUp, Check, RotateCcw, Sparkles, Square, X } from "lucide-react-native";
@@ -11,6 +12,7 @@ import { Button } from "../../components/ui/button";
 import { Text } from "../../components/ui/text";
 import { useNode } from "../../state/nodeContext";
 import { AssistantReply } from "./AssistantReply";
+import { AssistantModelPicker } from "./AssistantModelPicker";
 
 interface ChatMessage extends AgentChatTurn {
   readonly id: number;
@@ -69,9 +71,10 @@ export function AssistantPanel({
 }) {
   const { server } = useNode();
   const [providers, setProviders] = React.useState<ReadonlyArray<AgentProviderStatus> | null>(null);
-  const [providerId, setProviderId] = React.useState<string | undefined>();
+  const [providerId, setProviderId] = React.useState<AgentProviderKind>();
+  const [models, setModels] = React.useState<Partial<Record<AgentProviderKind, string>>>({});
   const [messages, setMessages] = React.useState<ReadonlyArray<ChatMessage>>([]);
-  const [sessionId, setSessionId] = React.useState<string | undefined>();
+  const [session, setSession] = React.useState<{ id: string; key: string }>();
   const [input, setInput] = React.useState("");
   const [live, setLive] = React.useState<LiveTurn | null>(null);
   const [error, setError] = React.useState<string | null>(null);
@@ -83,6 +86,9 @@ export function AssistantPanel({
 
   const signedIn = (providers ?? []).filter((p) => p.installed && p.authenticated);
   const provider = signedIn.find((p) => p.id === providerId) ?? signedIn[0];
+  const model = provider ? models[provider.id] : undefined;
+  const sessionKey = JSON.stringify([provider?.id, model, rigKey]);
+  const sessionId = session?.key === sessionKey ? session.id : undefined;
 
   const loadProviders = React.useCallback(() => {
     if (!server) return;
@@ -91,7 +97,9 @@ export function AssistantPanel({
       .then((res) => setProviders(res.providers))
       .catch(() => setProviders([]));
   }, [server]);
-  React.useEffect(loadProviders, [loadProviders]);
+  React.useEffect(() => {
+    if (open) loadProviders();
+  }, [open, loadProviders]);
   React.useEffect(() => () => abort.current?.abort(), []);
   // Opening the panel puts the cursor in the message box.
   React.useEffect(() => {
@@ -100,13 +108,13 @@ export function AssistantPanel({
 
   const reset = () => {
     setMessages([]);
-    setSessionId(undefined);
+    setSession(undefined);
     setError(null);
   };
 
   const send = async (text: string) => {
     const prompt = text.trim();
-    if (!server || !provider || !prompt || busy) return;
+    if (!server || !provider || !prompt || abort.current) return;
     const history = messages.map(({ role, text: t }) => ({ role, text: t }));
     setMessages((prev) => [...prev, { id: nextId.current++, role: "user", text: prompt }]);
     setInput("");
@@ -126,6 +134,7 @@ export function AssistantPanel({
         {
           provider: provider.id,
           prompt,
+          ...(model ? { model } : {}),
           ...(rigKey ? { rigId: rigKey } : {}),
           ...(sessionId ? { sessionId } : history.length > 0 ? { history } : {}),
         },
@@ -141,7 +150,7 @@ export function AssistantPanel({
               break;
             case "done":
               finished = true;
-              if (event.sessionId) setSessionId(event.sessionId);
+              if (event.sessionId) setSession({ id: event.sessionId, key: sessionKey });
               setMessages((prev) => [...prev, { id: nextId.current++, role: "assistant", text: event.reply, steps }]);
               break;
             case "error":
@@ -185,6 +194,45 @@ export function AssistantPanel({
     ? ["What's up tonight?", "Why did HFR change?", "Park at dawn"]
     : ["Which rig has the best sky tonight?", "Is everything safe?", "Plan tonight for every rig"];
 
+  const renderComposer = (modelTrigger?: React.ReactNode) => (
+    <View className="flex-row items-end gap-2 rounded-2xl border border-border bg-card p-2">
+      {modelTrigger}
+      <TextInput
+        ref={composer}
+        className="max-h-40 min-h-8 flex-1 py-1.5 text-sm text-foreground web:outline-none web:resize-none"
+        numberOfLines={1}
+        placeholderTextColor="#71717a"
+        multiline
+        value={input}
+        onChangeText={setInput}
+        editable={Boolean(provider)}
+        placeholder={rigKey ? `Message about ${scopeLabel}…` : "Message about your rigs…"}
+        onKeyPress={(e) => {
+          const native = e.nativeEvent as { key: string; shiftKey?: boolean };
+          if (native.key === "Enter" && !native.shiftKey) {
+            e.preventDefault();
+            void send(input);
+          }
+        }}
+      />
+      {busy ? (
+        <Button size="icon" variant="secondary" className="size-8 rounded-full" accessibilityLabel="Stop" onPress={() => abort.current?.abort()}>
+          <Square size={12} color="#fafafa" />
+        </Button>
+      ) : (
+        <Button
+          size="icon"
+          className="size-8 rounded-full"
+          accessibilityLabel="Send"
+          disabled={!provider || !input.trim()}
+          onPress={() => void send(input)}
+        >
+          <ArrowUp size={15} color="#18181b" />
+        </Button>
+      )}
+    </View>
+  );
+
   return (
     <View className="flex-1 bg-background">
       <View className="flex-row items-center gap-3 border-b border-border px-4 py-3">
@@ -192,23 +240,9 @@ export function AssistantPanel({
         <View className="min-w-0 flex-1">
           <Text className="text-sm font-semibold">Assistant</Text>
           <Text className="text-xs text-muted-foreground" numberOfLines={1}>
-            {provider ? `${provider.name} · about ${scopeLabel}` : `About ${scopeLabel}`}
+            About {scopeLabel}
           </Text>
         </View>
-        {signedIn.length > 1 ? (
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={busy}
-            onPress={() => {
-              const next = signedIn[(signedIn.indexOf(provider!) + 1) % signedIn.length]!;
-              setProviderId(next.id);
-              reset();
-            }}
-          >
-            <Text>Switch</Text>
-          </Button>
-        ) : null}
         {messages.length > 0 ? (
           <Button variant="ghost" size="icon" disabled={busy} accessibilityLabel="New conversation" onPress={reset}>
             <RotateCcw size={14} color="#a1a1aa" />
@@ -228,7 +262,7 @@ export function AssistantPanel({
         {providers !== null && !provider ? (
           <View className="gap-3 rounded-xl border border-border p-4">
             <Text className="text-sm">
-              Sign in to Claude, Codex, OpenCode or Gemini on your Mission Control server to use the assistant.
+              Sign in to an assistant harness on your Mission Control server.
             </Text>
             <Button size="sm" className="self-start" onPress={onOpenSettings}>
               <Text>Open settings</Text>
@@ -281,41 +315,28 @@ export function AssistantPanel({
             ))}
           </View>
         ) : null}
-        <View className="flex-row items-end gap-2 rounded-2xl border border-border bg-card p-2 pl-3.5">
-          <TextInput
-            ref={composer}
-            className="max-h-40 min-h-8 flex-1 py-1.5 text-sm text-foreground web:outline-none web:resize-none"
-            numberOfLines={1}
-            placeholderTextColor="#71717a"
-            multiline
-            value={input}
-            onChangeText={setInput}
-            editable={Boolean(provider)}
-            placeholder={rigKey ? `Message about ${scopeLabel}…` : "Message about your rigs…"}
-            onKeyPress={(e) => {
-              const native = e.nativeEvent as { key: string; shiftKey?: boolean };
-              if (native.key === "Enter" && !native.shiftKey) {
-                e.preventDefault();
-                void send(input);
-              }
+        {provider ? (
+          <AssistantModelPicker
+            provider={provider}
+            providers={signedIn}
+            model={model}
+            disabled={busy}
+            onProvider={(id) => {
+              if (id === provider.id) return;
+              setProviderId(id);
+              setSession(undefined);
+              setError(null);
             }}
-          />
-          {busy ? (
-            <Button size="icon" variant="secondary" className="size-8 rounded-full" accessibilityLabel="Stop" onPress={() => abort.current?.abort()}>
-              <Square size={12} color="#fafafa" />
-            </Button>
-          ) : (
-            <Button
-              size="icon"
-              className="size-8 rounded-full"
-              accessibilityLabel="Send"
-              disabled={!provider || !input.trim()}
-              onPress={() => void send(input)}
-            >
-              <ArrowUp size={15} color="#18181b" />
-            </Button>
-          )}
-        </View>
+            onModel={(id) => {
+              if (id === model) return;
+              setModels((prev) => ({ ...prev, [provider.id]: id }));
+              setSession(undefined);
+              setError(null);
+            }}
+          >
+            {renderComposer}
+          </AssistantModelPicker>
+        ) : renderComposer()}
       </View>
     </View>
   );

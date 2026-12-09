@@ -12,19 +12,14 @@ export function Switch({
     <SwitchPrimitive.Root
       checked={checked}
       className={cn(
-        "h-6 w-11 shrink-0 flex-row items-center rounded-full border-2 border-transparent px-0.5 web:transition-colors",
-        checked ? "bg-primary" : "bg-input",
+        "h-7 w-12 shrink-0 flex-row items-center rounded-full px-0.5 web:transition-colors",
+        checked ? "justify-end bg-[#34c759]" : "justify-start bg-zinc-600",
         props.disabled && "opacity-50",
         className,
       )}
       {...props}
     >
-      <SwitchPrimitive.Thumb
-        className={cn(
-          "h-5 w-5 rounded-full bg-background shadow-sm web:transition-transform",
-          checked ? "translate-x-5" : "translate-x-0",
-        )}
-      />
+      <SwitchPrimitive.Thumb className="size-6 rounded-full bg-white shadow-sm" />
     </SwitchPrimitive.Root>
   );
 }

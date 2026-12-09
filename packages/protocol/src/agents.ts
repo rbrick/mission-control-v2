@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-export const AgentProviderKind = Schema.Literals(["claude", "codex", "opencode", "gemini"]);
+export const AgentProviderKind = Schema.Literals(["claude", "codex", "opencode", "gemini", "antigravity"]);
 export type AgentProviderKind = typeof AgentProviderKind.Type;
 
 export const AgentProviderStatus = Schema.Struct({
@@ -16,6 +16,12 @@ export const AgentProviderStatus = Schema.Struct({
   detail: Schema.optionalKey(Schema.String),
 });
 export type AgentProviderStatus = typeof AgentProviderStatus.Type;
+
+export interface AgentModel {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string;
+}
 
 export const AgentLoginSessionState = Schema.Literals([
   "pending",
@@ -46,6 +52,7 @@ export type AgentChatTurn = typeof AgentChatTurn.Type;
 export const AgentPromptRequest = Schema.Struct({
   provider: AgentProviderKind,
   prompt: Schema.Trim.check(Schema.isMinLength(1)),
+  model: Schema.optionalKey(Schema.String),
   rigId: Schema.optionalKey(Schema.String),
   /** The provider's conversation id from an earlier reply, to continue that conversation. */
   sessionId: Schema.optionalKey(Schema.String),
@@ -105,5 +112,6 @@ export const parseAgentStreamChunk = (
 export const agentToolLabel = (name: string) =>
   name
     .replace(/^mcp__[^_]+(?:-[^_]+)*__/, "")
+    .replace(/^mcp_mission-control_/, "")
     .replace(/^mc_/, "")
     .replace(/_/g, " ");

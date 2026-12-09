@@ -96,7 +96,7 @@ export function splitDevices(status: ObservatoryStatus) {
   const byKind = new Map(status.devices.map((device) => [device.kind, device]));
   const present = order
     .map((kind) => byKind.get(kind))
-    .filter((device) => device !== undefined && (device.connected || device.name !== ""));
+    .filter((device) => device !== undefined && (device.connected || (device.configured ?? device.name !== "")));
   const missing = order.filter(
     (kind) =>
       !present.some((device) => device?.kind === kind) &&

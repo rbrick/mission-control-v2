@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use chrono::Utc;
 use regex::Regex;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+mod antigravity;
 use tokio::process::Command;
 use tokio::sync::{mpsc, Mutex};
 use uuid::Uuid;
@@ -188,6 +190,9 @@ pub trait AgentExecutor: Send + Sync {
         args: &[&str],
         timeout: Duration,
     ) -> AgentCommandResult;
+    async fn discover_models(&self, _provider: AgentProviderKind, _executable: &str) -> Result<Vec<serde_json::Value>, String> {
+        Err("Model discovery is unavailable.".into())
+    }
     fn spawn_command(
         &self,
         executable: &str,
@@ -242,6 +247,60 @@ impl DefaultAgentExecutor {
 
 #[async_trait]
 impl AgentExecutor for DefaultAgentExecutor {
+    async fn discover_models(&self, provider: AgentProviderKind, executable: &str) -> Result<Vec<serde_json::Value>, String> {
+        use serde_json::{Value, json};
+
+        let mut cmd = Command::new(executable);
+        cmd.envs(&self.env)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000);
+        match provider {
+            AgentProviderKind::Codex => cmd.arg("app-server"),
+            AgentProviderKind::Claude => cmd.args(["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]),
+            _ => return Ok(Vec::new()),
+        };
+        let mut child = cmd.spawn().map_err(|_| "Could not start the harness.")?;
+        let mut input = child.stdin.take().unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
+        let write = |value: Value| format!("{value}\n");
+        let send = if provider == AgentProviderKind::Codex {
+            json!({"id": 0, "method": "initialize", "params": {"clientInfo": {"name": "mission-control", "version": env!("CARGO_PKG_VERSION")}}})
+        } else {
+            json!({"type": "control_request", "request_id": "models", "request": {"subtype": "initialize"}})
+        };
+        tokio::time::timeout(Duration::from_secs(8), async {
+            input.write_all(write(send).as_bytes()).await.map_err(|_| "Could not query the harness.")?;
+            let mut models = Vec::new();
+            let mut list_id = 1;
+            while let Some(line) = output.next_line().await.map_err(|_| "Could not read the model list.")? {
+                let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
+                if provider == AgentProviderKind::Claude {
+                    let response = &message["response"];
+                    if response["request_id"] == "models" {
+                        return response["response"]["models"].as_array().cloned().ok_or("Claude Code did not return a model list.");
+                    }
+                } else if message["id"] == 0 {
+                    if message.get("result").is_none() {
+                        return Err("Codex app-server could not initialize.");
+                    }
+                    input.write_all(write(json!({"method": "initialized"})).as_bytes()).await.map_err(|_| "Could not initialize Codex.")?;
+                    input.write_all(write(json!({"id": list_id, "method": "model/list", "params": {"includeHidden": false}})).as_bytes()).await.map_err(|_| "Could not query Codex models.")?;
+                } else if message["id"] == list_id {
+                    let result = &message["result"];
+                    models.extend(result["data"].as_array().ok_or("Codex did not return a model list.")?.iter().cloned());
+                    let Some(cursor) = result["nextCursor"].as_str() else { return Ok(models) };
+                    list_id += 1;
+                    input.write_all(write(json!({"id": list_id, "method": "model/list", "params": {"includeHidden": false, "cursor": cursor}})).as_bytes()).await.map_err(|_| "Could not query Codex models.")?;
+                }
+            }
+            Err("The harness closed before returning its models.")
+        }).await.map_err(|_| "Model discovery timed out.")?.map_err(str::to_string)
+    }
+
     async fn resolve_executable(&self, candidates: &[&str]) -> Option<String> {
         let is_win = cfg!(windows);
         let sep = if is_win { ';' } else { ':' };
@@ -261,6 +320,9 @@ impl AgentExecutor for DefaultAgentExecutor {
             }
             if let Some(local) = self.env_val("LOCALAPPDATA") {
                 search_dirs.push(PathBuf::from(local).join("Programs"));
+                if candidates.contains(&"agy") {
+                    search_dirs.push(PathBuf::from(local).join("agy").join("bin"));
+                }
             }
         } else {
             search_dirs.push(PathBuf::from("/usr/local/bin"));
@@ -507,6 +569,14 @@ const PROVIDERS: &[ProviderDef] = &[
         login_args: &[],
         logout_args: None,
     },
+    ProviderDef {
+        id: AgentProviderKind::Antigravity,
+        name: "Antigravity",
+        binaries: &["agy"],
+        login_command: "agy acp --login",
+        login_args: &["acp", "--login"],
+        logout_args: None,
+    },
 ];
 
 /// The server's MCP endpoint, defaulting tool calls to the rig the user has open.
@@ -518,6 +588,17 @@ fn mcp_url(server_url: &str, rig: Option<&str>) -> String {
             .unwrap_or(base),
         None => base,
     }
+}
+
+fn observatory_prompt(rig: Option<&str>) -> String {
+    let rig_ctx = rig
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(|id| format!("The user has rig {id} open; tools act on it unless you pass another rig from mc_fleet_rigs. "))
+        .unwrap_or_default();
+    format!(
+        "You are an observatory operations assistant for Mission Control. {rig_ctx}Use the mission-control MCP tools to inspect rig status, catalog targets, sequences, config, and equipment safely. Never slew or start an imaging sequence if the safety monitor reports unsafe conditions. When you suggest targets from mc_observatory_targets, put the fenced block it returns in your reply so the user sees them as cards. When the user should choose or adjust how a target is framed, call mc_observatory_frame and put the fenced block it returns in your reply."
+    )
 }
 
 pub type GetServerUrlFn = Arc<dyn Fn() -> String + Send + Sync>;
@@ -754,6 +835,22 @@ impl AgentService {
                     },
                 }
             }
+            AgentProviderKind::Antigravity => {
+                let probe = self.open_antigravity(&exe, Vec::new()).await;
+                let authenticated = probe.is_ok();
+                AgentProviderStatus {
+                    id: def.id,
+                    name: def.name.into(),
+                    installed: true,
+                    executable_path: Some(exe),
+                    version,
+                    authenticated,
+                    account_label: None,
+                    auth_method: authenticated.then(|| "Google".into()),
+                    login_command: def.login_command.into(),
+                    detail: probe.err(),
+                }
+            }
             AgentProviderKind::Gemini => {
                 let has_auth = Self::file_exists(&self.home_dir.join(".gemini").join("oauth_creds.json"))
                     .await
@@ -780,6 +877,66 @@ impl AgentService {
 
     pub async fn list_providers(&self) -> Vec<AgentProviderStatus> {
         futures_util::future::join_all(PROVIDERS.iter().map(|def| self.probe_provider(def))).await
+    }
+
+    pub async fn list_models(&self, provider: AgentProviderKind) -> Result<Vec<serde_json::Value>, String> {
+        use serde_json::json;
+
+        let def = PROVIDERS.iter().find(|def| def.id == provider).ok_or("Unknown harness.")?;
+        let executable = self.executor.resolve_executable(def.binaries).await.ok_or("The harness is not installed.")?;
+        if provider == AgentProviderKind::Antigravity {
+            return Ok(self.open_antigravity(&executable, Vec::new()).await?.models());
+        }
+        let models = self.executor.discover_models(provider, &executable).await?;
+        Ok(models.iter().filter_map(|model| {
+            let id = if provider == AgentProviderKind::Claude { model["value"].as_str()? } else { model["model"].as_str()? };
+            if model["hidden"] == true || model["deprecated"] == true {
+                return None;
+            }
+            Some(json!({
+                "id": id,
+                "name": model["displayName"].as_str().unwrap_or(id),
+                "description": model["description"].as_str().unwrap_or_default(),
+            }))
+        }).collect())
+    }
+
+    async fn open_antigravity(&self, executable: &str, servers: Vec<serde_json::Value>) -> Result<antigravity::Session, String> {
+        antigravity::Session::open(
+            executable,
+            &self.env,
+            &self.base_dir.join("antigravity-workspace"),
+            servers,
+        ).await
+    }
+
+    async fn prompt_antigravity(
+        &self,
+        request: &AgentPromptRequest,
+        events: Option<&mpsc::Sender<AgentStreamEvent>>,
+    ) -> Result<String, String> {
+        use serde_json::json;
+
+        let prompt = request.prompt.trim();
+        if prompt.is_empty() {
+            return Err("Prompt must not be empty.".into());
+        }
+        let executable = self.executor.resolve_executable(&["agy"]).await
+            .ok_or("Antigravity CLI is not installed on this machine.")?;
+        let token = (self.get_token)().await?;
+        let server_url = (self.get_server_url)();
+        let mut session = self.open_antigravity(&executable, vec![json!({
+            "type": "http",
+            "name": "mission-control",
+            "url": mcp_url(server_url.trim_end_matches('/'), request.rig_id.as_deref()),
+            "headers": [{ "name": "Authorization", "value": format!("Bearer {token}") }],
+        })]).await?;
+        let text = format!(
+            "{}\n\n{}User request: {prompt}",
+            observatory_prompt(request.rig_id.as_deref()),
+            transcript(&request.history)
+        );
+        session.prompt(text, request.model.as_deref(), events).await
     }
 
     pub async fn start_login(&self, provider: AgentProviderKind) -> Result<AgentLoginSession, String> {
@@ -904,6 +1061,10 @@ impl AgentService {
         let Some(exe) = self.executor.resolve_executable(def.binaries).await else {
             return (false, Some(format!("{} CLI is not installed.", def.name)));
         };
+        if provider == AgentProviderKind::Antigravity {
+            let result = antigravity::Session::logout(&exe, &self.env, &self.base_dir.join("antigravity-workspace")).await;
+            return (result.is_ok(), result.err());
+        }
         let Some(logout_args) = def.logout_args else {
             return (
                 false,
@@ -941,6 +1102,13 @@ impl AgentService {
         if prompt_text.is_empty() {
             return Err("Prompt must not be empty.".into());
         }
+        let model = request.model.as_deref().map(str::trim).filter(|model| !model.is_empty());
+        if model.is_some_and(|model| {
+            model.len() > 200 || model.starts_with('-') ||
+                !model.bytes().all(|c| c.is_ascii_alphanumeric() || b"._:/@+-[]".contains(&c))
+        }) {
+            return Err("Enter a valid model ID for the selected harness.".into());
+        }
         let def = PROVIDERS
             .iter()
             .find(|p| p.id == request.provider)
@@ -951,32 +1119,30 @@ impl AgentService {
             .await
             .ok_or_else(|| format!("{} CLI is not installed on this machine.", def.name))?;
 
-        let rig_ctx = request
-            .rig_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|id| format!("The user has rig {id} open; tools act on it unless you pass another rig from mc_fleet_rigs. "))
-            .unwrap_or_default();
-        let system_prompt = format!(
-            "You are an observatory operations assistant for Mission Control. {rig_ctx}Use the mission-control MCP tools to inspect rig status, catalog targets, sequences, config, and equipment safely. Never slew or start an imaging sequence if the safety monitor reports unsafe conditions. When you suggest targets from mc_observatory_targets, put the fenced block it returns in your reply so the user sees them as cards. When the user should choose or adjust how a target is framed, call mc_observatory_frame and put the fenced block it returns in your reply."
-        );
+        let system_prompt = observatory_prompt(request.rig_id.as_deref());
 
         if def.id != AgentProviderKind::Claude {
             let combined = format!(
                 "{system_prompt}\n\n{}User request: {prompt_text}",
                 transcript(&request.history)
             );
-            let verb = match def.id {
-                AgentProviderKind::Codex => "exec",
-                AgentProviderKind::Opencode => "run",
-                _ => "-p",
+            let mut args = match def.id {
+                AgentProviderKind::Codex => vec!["exec".into()],
+                AgentProviderKind::Opencode => vec!["run".into()],
+                _ => Vec::new(),
             };
+            if let Some(model) = model {
+                args.extend(["--model".into(), model.into()]);
+            }
+            if def.id == AgentProviderKind::Gemini {
+                args.push("-p".into());
+            }
+            args.push(combined);
             return Ok(PromptInvocation {
                 provider: def.id,
                 provider_name: def.name,
                 exe,
-                args: vec![verb.to_string(), combined],
+                args,
                 mcp_file: None,
             });
         }
@@ -1027,6 +1193,9 @@ impl AgentService {
         {
             args.extend(["--resume".to_string(), id.to_string()]);
         }
+        if let Some(model) = model {
+            args.extend(["--model".into(), model.into()]);
+        }
         Ok(PromptInvocation {
             provider: def.id,
             provider_name: def.name,
@@ -1038,6 +1207,16 @@ impl AgentService {
 
     pub async fn prompt(&self, request: AgentPromptRequest) -> Result<AgentPromptResponse, String> {
         let started = Instant::now();
+        if request.provider == AgentProviderKind::Antigravity {
+            let reply = tokio::time::timeout(PROMPT_TIMEOUT, self.prompt_antigravity(&request, None))
+                .await.map_err(|_| "Antigravity took too long and was stopped.")??;
+            return Ok(AgentPromptResponse {
+                provider: request.provider,
+                reply,
+                duration_ms: started.elapsed().as_millis() as u64,
+                session_id: None,
+            });
+        }
         let inv = self.prepare_prompt(&request, false).await?;
         let arg_refs: Vec<&str> = inv.args.iter().map(String::as_str).collect();
         let result = self
@@ -1074,10 +1253,31 @@ impl AgentService {
     /// Runs one turn and reports text, tool use, and the final reply as they happen. Dropping the
     /// receiver (the client went away) stops the CLI.
     pub async fn prompt_stream(
-        &self,
+        self: &Arc<Self>,
         request: AgentPromptRequest,
     ) -> Result<mpsc::Receiver<AgentStreamEvent>, String> {
         let started = Instant::now();
+        if request.provider == AgentProviderKind::Antigravity {
+            let service = Arc::clone(self);
+            let (tx, rx) = mpsc::channel(64);
+            tokio::spawn(async move {
+                let outcome = tokio::select! {
+                    _ = tx.closed() => return,
+                    result = tokio::time::timeout(PROMPT_TIMEOUT, service.prompt_antigravity(&request, Some(&tx))) => result,
+                };
+                let event = match outcome {
+                    Ok(Ok(reply)) => AgentStreamEvent::Done {
+                        reply,
+                        session_id: None,
+                        duration_ms: started.elapsed().as_millis() as u64,
+                    },
+                    Ok(Err(message)) => AgentStreamEvent::Error { message },
+                    Err(_) => AgentStreamEvent::Error { message: "Antigravity took too long and was stopped.".into() },
+                };
+                let _ = tx.send(event).await;
+            });
+            return Ok(rx);
+        }
         let inv = self.prepare_prompt(&request, true).await?;
         let (raw_tx, mut raw_rx) = mpsc::unbounded_channel::<RawOutput>();
         let (out_tx, err_tx, exit_tx) = (raw_tx.clone(), raw_tx.clone(), raw_tx);

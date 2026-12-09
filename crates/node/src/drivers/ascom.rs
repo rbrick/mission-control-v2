@@ -354,6 +354,7 @@ impl ObservatoryDriver for AscomDriver {
                             kind,
                             connected: false,
                             name: String::new(),
+                            configured: None,
                         });
                     };
                     let conn = self.get_optional(Self::device_path(&entry, "connected")).await?;
@@ -361,6 +362,7 @@ impl ObservatoryDriver for AscomDriver {
                         kind,
                         connected: conn.as_ref().and_then(|v| v.as_bool()) == Some(true),
                         name: entry.name,
+                        configured: None,
                     })
                 }
             },

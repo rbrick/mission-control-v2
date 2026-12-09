@@ -45,7 +45,7 @@ export interface NodeContextValue {
   readonly connect: (connection: SavedServerConnection) => Promise<void>;
   readonly disconnect: () => void;
   /** Switches to a rig, on whichever rig PC runs it. */
-  readonly selectRig: (nodeId: string, rigId?: string) => void;
+  readonly selectRig: (nodeId: string, rigId?: string, cachedStatus?: ObservatoryStatus | null) => void;
   /** Pairs a rig PC with the server from its node link, and switches to it. */
   readonly pairNode: (link: string, token?: string) => Promise<void>;
   readonly removeNode: (nodeId: string) => Promise<void>;
@@ -241,11 +241,11 @@ export function NodeProvider({ children }: { readonly children: React.ReactNode 
   }, [client, refreshConfig, refreshStatus]);
 
   const selectRig = React.useCallback(
-    (nodeId: string, rigId?: string) => {
+    (nodeId: string, rigId?: string, cachedStatus?: ObservatoryStatus | null) => {
       if (!session.server) return;
       if (nodeId !== activeNodeId) resetRigState();
-      // The last rig's status must not show under the new rig's name while it loads.
-      setStatus(null);
+      setStatus(cachedStatus ?? null);
+      setStatusError(null);
       commitSession({ server: session.server, nodeId, rigId });
     },
     [session.server, activeNodeId, commitSession],

@@ -93,7 +93,12 @@ export const ObservatoryStatus = Schema.Struct({
     Schema.Struct({ state: Schema.Literal("online"), driver: Schema.String }),
   ]),
   devices: Schema.Array(
-    Schema.Struct({ kind: ObservatoryDeviceKind, connected: Schema.Boolean, name: Schema.String }),
+    Schema.Struct({
+      kind: ObservatoryDeviceKind,
+      connected: Schema.Boolean,
+      name: Schema.String,
+      configured: Schema.optionalKey(Schema.Boolean),
+    }),
   ),
   mount: Schema.optionalKey(
     Schema.Struct({

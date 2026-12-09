@@ -131,8 +131,8 @@ function MissionControlShell() {
   const { hydrated, connection, nodes, activeRigKey, status, selectRig } = useNode();
   const { width } = useWindowDimensions();
   const wide = width >= 960;
-  const rigs = useFleetStatus();
   const [page, setPage] = React.useState<Page>("fleet");
+  const rigs = useFleetStatus(page === "fleet");
   const [assistantOpen, setAssistantOpen] = React.useState(false);
   const [request, setRequest] = React.useState<AssistantRequest>();
   const mainWidth = width - (wide ? 240 + (assistantOpen ? 400 : 0) : 0);
@@ -159,7 +159,7 @@ function MissionControlShell() {
     if (text.trim()) setRequest((prev) => ({ text, send, nonce: (prev?.nonce ?? 0) + 1 }));
   };
   const openRig = (rig: FleetRig) => {
-    selectRig(rig.nodeId, rig.rigId);
+    selectRig(rig.nodeId, rig.rigId, rig.status);
     setPage("rig");
   };
 
