@@ -20,7 +20,8 @@ const MAX_LATENCY_SEC = 1;
 const KEEP_BEHIND_SEC = 10;
 const MAX_QUEUED_SEGMENTS = 90;
 const MIN_SEEK_INTERVAL_MS = 1000;
-const CONNECT_TIMEOUT_MS = 25_000;
+/** Longer than the 60 s max pier-camera exposure so long first exposures never time out. */
+const CONNECT_TIMEOUT_MS = 75_000;
 
 const MediaSourceType: typeof MediaSource | undefined =
   (globalThis as { ManagedMediaSource?: typeof MediaSource }).ManagedMediaSource ??
@@ -50,6 +51,7 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
       objectUrl = URL.createObjectURL(mediaSource);
       video.disableRemotePlayback = true;
       video.src = objectUrl;
+      void video.play().catch(() => undefined);
       const muxer = createFmp4Muxer();
       const queue: Fmp4Output[] = [];
       let sourceBuffer: SourceBuffer | undefined;
@@ -87,7 +89,9 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
           }
           try {
             sourceBuffer = mediaSource.addSourceBuffer(mime);
-            sourceBuffer.mode = "segments";
+            // "sequence" places each appended frame contiguously with zero gaps, preventing
+            // WebKit/AVFoundation from turning 1 fps segments into disjoint 16 ms islands.
+            sourceBuffer.mode = "sequence";
             sourceBuffer.addEventListener("updateend", pump, { signal: abort.signal });
             sourceBuffer.addEventListener("error", () => failStream("SourceBuffer error"), { signal: abort.signal });
           } catch (cause) {
@@ -99,29 +103,29 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
         try {
           const { buffered } = sourceBuffer;
           if (buffered.length > 0) {
-            const start = buffered.start(0);
+            const firstStart = buffered.start(0);
+            const lastStart = buffered.start(buffered.length - 1);
             const end = buffered.end(buffered.length - 1);
             const now = Date.now();
-            if (!video.seeking && video.currentTime < start) {
+            if (!video.seeking && video.currentTime < lastStart) {
               lastSeekAt = now;
-              video.currentTime = start;
+              video.currentTime = lastStart;
             } else if (
-              video.readyState >= 2 &&
               !video.seeking &&
               end - video.currentTime > MAX_LATENCY_SEC &&
               now - lastSeekAt >= MIN_SEEK_INTERVAL_MS
             ) {
               lastSeekAt = now;
-              video.currentTime = Math.max(buffered.start(buffered.length - 1), end - 0.1);
+              video.currentTime = Math.max(lastStart, end - 0.1);
             }
-            if (video.currentTime - start > KEEP_BEHIND_SEC * 2) {
-              sourceBuffer.remove(start, video.currentTime - KEEP_BEHIND_SEC);
+            if (video.currentTime - firstStart > KEEP_BEHIND_SEC * 2) {
+              sourceBuffer.remove(firstStart, video.currentTime - KEEP_BEHIND_SEC);
               return;
             }
           }
           const next = queue.shift();
           if (next !== undefined) sourceBuffer.appendBuffer(next.data);
-          if (video.paused && video.readyState >= 2) {
+          if (video.paused && video.readyState >= 1) {
             void video.play().catch(() => undefined);
           }
         } catch (cause) {
