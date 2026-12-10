@@ -1,6 +1,5 @@
 import {
   agentToolLabel,
-  type AgentChatTurn,
   type AgentProviderKind,
   type AgentProviderStatus,
 } from "@discovery/protocol/agents";
@@ -10,15 +9,18 @@ import { ActivityIndicator, Platform, Pressable, ScrollView, TextInput, View } f
 
 import { Button } from "../../components/ui/button";
 import { Text } from "../../components/ui/text";
+import {
+  newConversationId,
+  saveConversation,
+  titleFor,
+  type SavedConversation,
+  type SavedMessage,
+} from "../../lib/conversations";
 import { useNode } from "../../state/nodeContext";
 import { AssistantReply } from "./AssistantReply";
 import { AssistantModelPicker } from "./AssistantModelPicker";
 
-interface ChatMessage extends AgentChatTurn {
-  readonly id: number;
-  /** Tools the agent used on the way to this reply, in order. */
-  readonly steps?: ReadonlyArray<string>;
-}
+type ChatMessage = SavedMessage;
 
 interface LiveTurn {
   readonly text: string;
@@ -61,6 +63,10 @@ export function AssistantPanel({
   request,
   onClose,
   onOpenSettings,
+  onRequestHandled,
+  conversation,
+  variant = "panel",
+  emptyState,
 }: {
   readonly open: boolean;
   readonly rigKey: string | undefined;
@@ -68,17 +74,26 @@ export function AssistantPanel({
   readonly request: AssistantRequest | undefined;
   readonly onClose: () => void;
   readonly onOpenSettings: () => void;
+  /** Called once a handed-over request has been taken, so it isn't taken again. */
+  readonly onRequestHandled?: (() => void) | undefined;
+  /** A saved conversation to continue; a new one starts when omitted. */
+  readonly conversation?: SavedConversation | undefined;
+  /** `page` is the HAL page: no close button, and `emptyState` greets an empty chat. */
+  readonly variant?: "panel" | "page";
+  readonly emptyState?: React.ReactNode;
 }) {
   const { server } = useNode();
   const [providers, setProviders] = React.useState<ReadonlyArray<AgentProviderStatus> | null>(null);
   const [providerId, setProviderId] = React.useState<AgentProviderKind>();
   const [models, setModels] = React.useState<Partial<Record<AgentProviderKind, string>>>({});
-  const [messages, setMessages] = React.useState<ReadonlyArray<ChatMessage>>([]);
-  const [session, setSession] = React.useState<{ id: string; key: string }>();
+  const [conversationId, setConversationId] = React.useState(() => conversation?.id ?? newConversationId());
+  const [messages, setMessages] = React.useState<ReadonlyArray<ChatMessage>>(() => conversation?.messages ?? []);
+  const [session, setSession] = React.useState<{ id: string; key: string } | undefined>(() => conversation?.session);
   const [input, setInput] = React.useState("");
   const [live, setLive] = React.useState<LiveTurn | null>(null);
   const [error, setError] = React.useState<string | null>(null);
-  const nextId = React.useRef(1);
+  const nextId = React.useRef(Math.max(0, ...(conversation?.messages ?? []).map((m) => m.id)) + 1);
+  const loaded = React.useRef(messages);
   const abort = React.useRef<AbortController | null>(null);
   const scroll = React.useRef<React.ComponentRef<typeof ScrollView>>(null);
   const webScroll = React.useRef<HTMLDivElement | null>(null);
@@ -114,7 +129,23 @@ export function AssistantPanel({
     if (open) composer.current?.focus();
   }, [open]);
 
+  // Keep the conversation on this device after each finished turn, not on just opening it.
+  React.useEffect(() => {
+    if (messages === loaded.current || messages.length === 0 || busy) return;
+    saveConversation({
+      id: conversationId,
+      title: titleFor(messages),
+      updatedAt: Date.now(),
+      rigKey,
+      scopeLabel,
+      session,
+      messages,
+    });
+  }, [messages, session, busy, conversationId]);
+
   const reset = () => {
+    setConversationId(newConversationId());
+    loaded.current = [];
     setMessages([]);
     setSession(undefined);
     setError(null);
@@ -183,13 +214,16 @@ export function AssistantPanel({
   };
 
   // A request from a button elsewhere ("Plan tonight", the command bar) arrives once.
-  const [seen, setSeen] = React.useState(request?.nonce);
+  const [seen, setSeen] = React.useState<number>();
   const [pendingSend, setPendingSend] = React.useState<string | null>(null);
   if (request && request.nonce !== seen) {
     setSeen(request.nonce);
     if (request.send) setPendingSend(request.text);
     else setInput(request.text);
   }
+  React.useEffect(() => {
+    if (seen !== undefined) onRequestHandled?.();
+  }, [seen]);
   // Runs a handed-over prompt once the signed-in providers are known.
   React.useEffect(() => {
     if (pendingSend === null || providers === null) return;
@@ -246,7 +280,9 @@ export function AssistantPanel({
       <View className="flex-row items-center gap-3 border-b border-border px-4 py-3">
         <Sparkles size={16} color="#a5b4fc" />
         <View className="min-w-0 flex-1">
-          <Text className="text-sm font-semibold">Assistant</Text>
+          <Text className="text-sm font-semibold" numberOfLines={1}>
+            {variant === "page" && messages.length > 0 ? titleFor(messages) : "HAL"}
+          </Text>
           <Text className="text-xs text-muted-foreground" numberOfLines={1}>
             About {scopeLabel}
           </Text>
@@ -256,9 +292,11 @@ export function AssistantPanel({
             <RotateCcw size={14} color="#a1a1aa" />
           </Button>
         ) : null}
-        <Button variant="ghost" size="icon" accessibilityLabel="Close assistant" onPress={onClose}>
-          <X size={16} color="#a1a1aa" />
-        </Button>
+        {variant === "panel" ? (
+          <Button variant="ghost" size="icon" accessibilityLabel="Close HAL" onPress={onClose}>
+            <X size={16} color="#a1a1aa" />
+          </Button>
+        ) : null}
       </View>
 
       {(() => {
@@ -273,6 +311,8 @@ export function AssistantPanel({
                   <Text>Open settings</Text>
                 </Button>
               </View>
+            ) : messages.length === 0 && !live && emptyState ? (
+              emptyState
             ) : messages.length === 0 && !live ? (
               <Text className="text-sm text-muted-foreground">
                 {rigKey

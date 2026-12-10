@@ -10,6 +10,7 @@ import { Text } from "./components/ui/text";
 import { AssistantPanel, type AssistantRequest } from "./features/assistant/AssistantPanel";
 import { ConnectCard } from "./features/connection/ConnectCard";
 import { FleetView } from "./features/fleet/FleetView";
+import { HalView, type HalChat } from "./features/hal/HalView";
 import { RigView } from "./features/rig/RigView";
 import { SettingsView } from "./features/settings/SettingsView";
 import { nodeLabel } from "./lib/fleet";
@@ -18,7 +19,7 @@ import { cn } from "./lib/utils";
 import { NodeProvider, useNode } from "./state/nodeContext";
 import { useFleetStatus, type FleetRig } from "./state/useFleetStatus";
 
-type Page = "fleet" | "rig" | "settings";
+type Page = "fleet" | "hal" | "rig" | "settings";
 
 function Brand() {
   return (
@@ -70,6 +71,11 @@ function Sidebar({
       <NavItem active={page === "fleet"} onPress={() => onPage("fleet")}>
         <Moon size={15} color="#a1a1aa" />
         <Text className="text-sm">Tonight</Text>
+      </NavItem>
+      <NavItem active={page === "hal"} onPress={() => onPage("hal")}>
+        <Sparkles size={15} color="#a5b4fc" />
+        <Text className="flex-1 text-sm">HAL</Text>
+        {Platform.OS === "web" ? <Text className="text-[11px] text-muted-foreground">⌘K</Text> : null}
       </NavItem>
       <View className="gap-0.5">
         <View className="flex-row items-center justify-between px-2.5 pb-1.5">
@@ -132,9 +138,10 @@ function DiscoveryShell() {
   const { width, height } = useWindowDimensions();
   const wide = width >= 960;
   const [page, setPage] = React.useState<Page>("fleet");
-  const rigs = useFleetStatus(page === "fleet");
+  const rigs = useFleetStatus(page === "fleet" || page === "hal");
   const [assistantOpen, setAssistantOpen] = React.useState(false);
   const [request, setRequest] = React.useState<AssistantRequest>();
+  const [halChat, setHalChat] = React.useState<HalChat>({ id: null, n: 0 });
   const onRig = page === "rig" && nodes !== null && nodes.length > 0;
   const dockAssistant = onRig && wide && assistantOpen;
   const mainWidth = width - (wide ? 240 : 0) - (dockAssistant ? 400 : 0);
@@ -143,13 +150,21 @@ function DiscoveryShell() {
     Uniwind.setTheme("dark");
   }, []);
 
-  // ⌘K / Ctrl+K toggles the assistant wherever you are.
+  // On a rig page HAL opens beside it, about that rig; anywhere else it's the HAL page.
+  const openHal = React.useCallback(() => {
+    if (onRig) setAssistantOpen((open) => !open);
+    else setPage("hal");
+  }, [onRig]);
+  const openHalRef = React.useRef(openHal);
+  openHalRef.current = openHal;
+
+  // ⌘K / Ctrl+K opens HAL wherever you are.
   React.useEffect(() => {
     if (Platform.OS !== "web" || typeof document === "undefined") return;
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setAssistantOpen((open) => !open);
+        openHalRef.current();
       }
     };
     document.addEventListener("keydown", onKey);
@@ -157,7 +172,13 @@ function DiscoveryShell() {
   }, []);
 
   const ask = (text: string, send = true) => {
-    setAssistantOpen(true);
+    if (onRig) {
+      setAssistantOpen(true);
+    } else {
+      // Something asked from Tonight starts its own conversation on the HAL page.
+      setHalChat((prev) => ({ id: null, n: prev.n + 1 }));
+      setPage("hal");
+    }
     if (text.trim()) setRequest((prev) => ({ text, send, nonce: (prev?.nonce ?? 0) + 1 }));
   };
   const openRig = (rig: FleetRig) => {
@@ -199,7 +220,8 @@ function DiscoveryShell() {
       open={assistantOpen}
       rigKey={onRig ? activeRigKey : undefined}
       scopeLabel={scopeLabel}
-      request={request}
+      request={onRig ? request : undefined}
+      onRequestHandled={() => setRequest(undefined)}
       onClose={() => setAssistantOpen(false)}
       onOpenSettings={() => {
         setPage("settings");
@@ -227,12 +249,28 @@ function DiscoveryShell() {
                   <Text className="text-sm text-muted-foreground">Tonight</Text>
                 </Pressable>
               )}
-              <Pressable accessibilityLabel="Settings" onPress={() => setPage("settings")} className="p-1">
-                <Settings size={17} color="#a1a1aa" />
-              </Pressable>
+              <View className="flex-row items-center gap-3">
+                <Pressable accessibilityLabel="HAL" onPress={() => setPage("hal")} className="p-1">
+                  <Sparkles size={17} color="#a5b4fc" />
+                </Pressable>
+                <Pressable accessibilityLabel="Settings" onPress={() => setPage("settings")} className="p-1">
+                  <Settings size={17} color="#a1a1aa" />
+                </Pressable>
+              </View>
             </View>
           )}
-          {Platform.OS === "web" ? (
+          {page === "hal" ? (
+            <HalView
+              width={mainWidth}
+              rigs={rigs}
+              chat={halChat}
+              request={request}
+              onChat={setHalChat}
+              onRequestHandled={() => setRequest(undefined)}
+              onOpenRig={openRig}
+              onOpenSettings={() => setPage("settings")}
+            />
+          ) : Platform.OS === "web" ? (
             <main
               style={{
                 flex: "1 1 0",
@@ -249,13 +287,13 @@ function DiscoveryShell() {
           ) : (
             <ScrollView className="min-h-0 flex-1">{pageContent}</ScrollView>
           )}
-          {assistantOpen ? null : (
+          {page === "hal" || (onRig && assistantOpen) ? null : (
             <View className="shrink-0 items-center px-4 pb-4 pt-2">
               <View className="w-full max-w-xl">
                 <CommandBar
                   placeholder={onRig ? `Ask about ${rigName}, or tell it what to do…` : "Ask about your rigs, or tell one what to do…"}
                   hint={wide && Platform.OS === "web"}
-                  onOpen={() => setAssistantOpen(true)}
+                  onOpen={openHal}
                 />
               </View>
             </View>
@@ -270,7 +308,7 @@ function DiscoveryShell() {
         className={cn(
           "absolute right-0",
           onRig ? "inset-y-0" : "bottom-0 items-center px-3 pb-3",
-          !assistantOpen && "hidden",
+          !(onRig && assistantOpen) && "hidden",
         )}
         style={onRig && wide ? { width: 400 } : { left: !onRig && wide ? 240 : 0 }}
       >

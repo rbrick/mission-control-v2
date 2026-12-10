@@ -94,7 +94,7 @@ function Stat({ label, value }: { readonly label: string; readonly value: string
 }
 
 /** One plain sentence about what an online rig is up to. */
-function whatItsDoing(status: FleetRig["status"], target: string | undefined) {
+export function whatItsDoing(status: FleetRig["status"], target: string | undefined) {
   const sequence = status?.sequence;
   if (sequence?.running) {
     const step = sequence.runningPath.at(-1);
@@ -275,7 +275,7 @@ const hours = (minutes: number) => `${Math.floor(minutes / 60)}h ${Math.round(mi
  * Tonight's sky and the best targets, from the sky of one rig: an idle one if there is one,
  * since that's the rig you'd plan for next.
  */
-function useTonight(rigs: ReadonlyArray<FleetRig>) {
+export function useTonight(rigs: ReadonlyArray<FleetRig>) {
   const online = rigs.filter((rig) => !rig.error && rig.status?.control.state === "online");
   const rig = online.find((r) => !r.status?.sequence?.running) ?? online[0];
   const [sky, setSky] = React.useState<ObservatoryTargets | null>(null);
@@ -302,7 +302,7 @@ function useTonight(rigs: ReadonlyArray<FleetRig>) {
   return { rig, sky };
 }
 
-function NightChips({ sky, imaging, total }: { readonly sky: ObservatoryTargets | null; readonly imaging: number; readonly total: number }) {
+export function NightChips({ sky, imaging, total }: { readonly sky: ObservatoryTargets | null; readonly imaging: number; readonly total: number }) {
   const chips = [
     sky?.dark
       ? `Dark ${clock(sky.dark.start)} – ${clock(sky.dark.end)} · ${hours((Date.parse(sky.dark.end) - Date.parse(sky.dark.start)) / 60_000)}`
