@@ -374,7 +374,7 @@ fn window_chrome() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri::plugin::Builder::new("window-chrome")
         .js_init_script(
             include_str!("window-chrome.js")
-                .replace("__TELESCOPE_MARK__", include_str!("../../app-icon.svg").trim())
+                .replace("__TELESCOPE_MARK__", include_str!("../../titlebar-mark.svg").trim())
                 .replace("__WINDOW_CONTROLS__", &controls_json),
         )
         .on_navigation(|webview, url| {
