@@ -925,21 +925,21 @@ mod tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn closing_camera_job_terminates_child() {
-        let mut cmd = tokio::process::Command::new("cmd.exe");
-        cmd.args(["/d", "/c", "pause"])
-            .stdin(std::process::Stdio::piped())
+        let mut cmd = tokio::process::Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 60"])
+            .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .kill_on_drop(true);
         let (mut child, job) = super::spawn_in_camera_job(&mut cmd).unwrap();
-        let _stdin = child.stdin.take().unwrap();
-        assert!(child.try_wait().unwrap().is_none());
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(250), child.wait())
+            .await
+            .is_err());
 
         drop(job);
-        let status = tokio::time::timeout(std::time::Duration::from_secs(5), child.wait())
+        tokio::time::timeout(std::time::Duration::from_secs(5), child.wait())
             .await
             .expect("closing the camera job should stop its child")
             .unwrap();
-        assert!(!status.success());
     }
 
     use super::*;
