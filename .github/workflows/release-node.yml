@@ -224,7 +224,20 @@ jobs:
       - name: Build desktop app (${{ matrix.slug }})
         if: matrix.build_desktop
         continue-on-error: true
-        run: pnpm --filter @discovery/desktop tauri build --bundles ${{ matrix.bundles }}
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          # Signed update bundles need the updater key; without it the app still builds, just
+          # without in-app updates for this release.
+          extra=()
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY}" ]; then
+            extra=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
+          else
+            echo "::warning::TAURI_SIGNING_PRIVATE_KEY is not set; building without in-app update artifacts."
+          fi
+          pnpm --filter @discovery/desktop tauri build --bundles ${{ matrix.bundles }} "${extra[@]}"
 
       - name: Collect desktop installers (${{ matrix.slug }})
         if: matrix.build_desktop
@@ -236,15 +249,23 @@ jobs:
           mkdir -p "$out"
           bundle=target/release/bundle
           name=discovery-desktop-${{ matrix.slug }}
+          # Signatures (*.sig) exist when the updater key was set; latest.json is built from them.
+          copy_sig() { if compgen -G "$1" >/dev/null; then cp $1 "$2"; fi; }
           case "${{ matrix.slug }}" in
             linux-x64)
               cp "$bundle"/appimage/*.AppImage "$out/$name.AppImage"
+              copy_sig "$bundle/appimage/*.AppImage.sig" "$out/$name.AppImage.sig"
               ;;
             windows-x64)
               cp "$bundle"/nsis/*-setup.exe "$out/$name-setup.exe"
+              copy_sig "$bundle/nsis/*-setup.exe.sig" "$out/$name-setup.exe.sig"
               ;;
             macos-arm64)
               cp "$bundle"/dmg/*.dmg "$out/$name.dmg"
+              if compgen -G "$bundle/macos/*.app.tar.gz" >/dev/null; then
+                cp "$bundle"/macos/*.app.tar.gz "$out/$name.app.tar.gz"
+                copy_sig "$bundle/macos/*.app.tar.gz.sig" "$out/$name.app.tar.gz.sig"
+              fi
               ;;
           esac
           ls -lh "$out"
@@ -380,6 +401,12 @@ jobs:
           pattern: release-*
           path: release-assets
           merge-multiple: true
+
+      - name: Write the desktop updater manifest
+        env:
+          TAG: ${{ needs.prepare-and-web.outputs.tag }}
+          VERSION: ${{ needs.prepare-and-web.outputs.version }}
+        run: node scripts/updater-manifest.mjs release-assets "$GITHUB_REPOSITORY" "$TAG" "$VERSION"
 
       - name: Include installer scripts and checksums
         run: |

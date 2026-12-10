@@ -2,6 +2,7 @@
 //! the release's SHA256SUMS.txt, and swapped in for the running executable.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -268,6 +269,105 @@ pub async fn run_update(
         to: latest,
         path: exe,
     })
+}
+
+/// The first check waits a while after start, so a build that crashes on start can't loop on updates.
+pub const AUTO_UPDATE_FIRST_CHECK: Duration = Duration::from_secs(10 * 60);
+pub const AUTO_UPDATE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+/// How soon to look again when now is a bad time (a rig is imaging).
+pub const AUTO_UPDATE_BUSY_RETRY: Duration = Duration::from_secs(15 * 60);
+/// Set on the process an update restarts, so it waits for the old one to let go of its port.
+const RESTARTED_ENV: &str = "DISCOVERY_RESTARTED_AFTER_UPDATE";
+
+/// Whether this moment suits an update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateGate {
+    /// Turned off in settings: check again later in case it's turned back on.
+    Disabled,
+    /// Something is running that a restart would interrupt.
+    Busy,
+    Ready,
+}
+
+/// `DISCOVERY_AUTO_UPDATE=0` (or false/off/no) turns automatic updates off for this process.
+pub fn auto_update_disabled_by_env() -> bool {
+    std::env::var("DISCOVERY_AUTO_UPDATE")
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no"))
+        .unwrap_or(false)
+}
+
+/// Checks the latest release every few hours and, when `gate` says the time is right, installs it
+/// and restarts into it. Never returns. Debug builds don't update themselves.
+pub async fn auto_update_loop<F, Fut>(binary: &'static str, repo: String, token: Option<String>, gate: F)
+where
+    F: Fn() -> Fut,
+    Fut: std::future::Future<Output = UpdateGate>,
+{
+    if cfg!(debug_assertions) {
+        return std::future::pending().await;
+    }
+    let mut wait = AUTO_UPDATE_FIRST_CHECK;
+    loop {
+        tokio::time::sleep(wait).await;
+        wait = AUTO_UPDATE_INTERVAL;
+        match gate().await {
+            UpdateGate::Disabled => continue,
+            UpdateGate::Busy => {
+                // Only worth waiting for if there's actually something to install.
+                if matches!(
+                    run_update(binary, &repo, token.as_deref(), true).await,
+                    Ok(UpdateOutcome::Available { .. })
+                ) {
+                    wait = AUTO_UPDATE_BUSY_RETRY;
+                }
+                continue;
+            }
+            UpdateGate::Ready => {}
+        }
+        match run_update(binary, &repo, token.as_deref(), false).await {
+            Ok(UpdateOutcome::Updated { from, to, .. }) => {
+                eprintln!("Auto-update: installed {binary} {to} (was {from}); restarting.");
+                restart_after_update();
+            }
+            Ok(_) => {}
+            Err(err) => eprintln!("Auto-update: {err}"),
+        }
+    }
+}
+
+/// Starts the freshly installed executable in place of this one. Under systemd or launchd the
+/// service manager restarts it (a non-zero exit makes `Restart=on-failure` act); otherwise the new
+/// executable is started with the same arguments before this process exits.
+pub fn restart_after_update() -> ! {
+    let supervised = std::env::var_os("INVOCATION_ID").is_some()
+        || std::env::var("XPC_SERVICE_NAME").is_ok_and(|v| !v.is_empty() && v != "0");
+    if supervised {
+        std::process::exit(75);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let mut cmd = std::process::Command::new(exe);
+        cmd.args(std::env::args_os().skip(1))
+            .env(RESTARTED_ENV, "1")
+            .stdin(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW: outlive this process, no console.
+            cmd.creation_flags(0x0000_0200 | 0x0800_0000);
+        }
+        if let Err(err) = cmd.spawn() {
+            eprintln!("Auto-update: could not start the new version ({err}); it runs on the next start.");
+        }
+    }
+    std::process::exit(0);
+}
+
+/// Called first thing on start: after an update restart, give the old process time to exit and
+/// free its port.
+pub async fn wait_if_restarted_after_update() {
+    if std::env::var_os(RESTARTED_ENV).is_some() {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
 }
 
 #[cfg(test)]

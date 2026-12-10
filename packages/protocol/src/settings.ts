@@ -216,6 +216,8 @@ export const ObservatorySettings = Schema.Struct({
   sequences: Schema.Array(ObservatorySequence).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed([])),
   ),
+  /** The rig PC installs new node releases on its own, never while a rig is imaging. */
+  autoUpdate: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(true))),
 });
 export type ObservatorySettings = typeof ObservatorySettings.Type;
 
@@ -232,6 +234,7 @@ export const DEFAULT_OBSERVATORY_SETTINGS: ObservatorySettings = {
     maxExposureMs: 5000,
   },
   sequences: [],
+  autoUpdate: true,
 };
 
 /** The session settings sequences on `rig` are built from; used by NINA and Ekos. */

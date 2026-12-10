@@ -542,6 +542,57 @@ dependencies = [
 ]
 
 [[package]]
+name = "discovery-node"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "clap",
+ "dirs 6.0.0",
+ "futures-util",
+ "local-ip-address",
+ "rand 0.9.5",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-tungstenite 0.26.2",
+ "tower-http",
+ "tray-icon",
+ "uuid",
+ "windows-sys 0.59.0",
+ "winreg",
+]
+
+[[package]]
+name = "discovery-server"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "chrono",
+ "clap",
+ "dirs 6.0.0",
+ "discovery-node",
+ "futures-util",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.26.2",
+ "uuid",
+]
+
+[[package]]
 name = "dispatch2"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1460,57 +1511,6 @@ dependencies = [
  "libc",
  "wasi",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "discovery-node"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "axum",
- "base64 0.22.1",
- "chrono",
- "clap",
- "dirs 6.0.0",
- "futures-util",
- "local-ip-address",
- "rand 0.9.5",
- "regex",
- "reqwest",
- "serde",
- "serde_json",
- "sha2",
- "subtle",
- "tempfile",
- "thiserror",
- "tokio",
- "tokio-tungstenite 0.26.2",
- "tower-http",
- "tray-icon",
- "uuid",
- "windows-sys 0.59.0",
- "winreg",
-]
-
-[[package]]
-name = "discovery-server"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "axum",
- "chrono",
- "clap",
- "dirs 6.0.0",
- "futures-util",
- "discovery-node",
- "regex",
- "reqwest",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tokio-tungstenite 0.26.2",
- "uuid",
 ]
 
 [[package]]

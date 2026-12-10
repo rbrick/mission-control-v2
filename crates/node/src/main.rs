@@ -239,6 +239,35 @@ async fn wait_for_shutdown_signal() {
     }
 }
 
+/// Keeps this node on the latest release, unless turned off in settings or with
+/// `DISCOVERY_AUTO_UPDATE=0`. Waits while any rig is running a sequence.
+fn spawn_auto_update(rig: Arc<RigService>) {
+    use discovery_node::update::{auto_update_disabled_by_env, auto_update_loop, UpdateGate, DEFAULT_REPO};
+    if auto_update_disabled_by_env() {
+        return;
+    }
+    let repo = std::env::var("DISCOVERY_UPDATE_REPO").unwrap_or_else(|_| DEFAULT_REPO.to_string());
+    let token = std::env::var("GH_TOKEN").ok().filter(|t| !t.is_empty());
+    tokio::spawn(auto_update_loop("discovery-node", repo, token, move || {
+        let rig = Arc::clone(&rig);
+        async move {
+            let Ok(config) = rig.get_config().await else {
+                return UpdateGate::Busy;
+            };
+            if !config.observatory.auto_update {
+                return UpdateGate::Disabled;
+            }
+            for configured in &config.observatory.rigs {
+                let status = rig.status(Some(configured.id())).await;
+                if status.sequence.is_some_and(|s| s.running) {
+                    return UpdateGate::Busy;
+                }
+            }
+            UpdateGate::Ready
+        }
+    }));
+}
+
 struct RunningNode {
     #[cfg_attr(not(windows), allow(dead_code))]
     base_dir: PathBuf,
@@ -254,9 +283,11 @@ async fn start_node(args: &ServeArgs, show_secrets: bool) -> Result<RunningNode,
             args.host
         );
     }
+    discovery_node::update::wait_if_restarted_after_update().await;
     let base_dir = args.base_dir.clone().unwrap_or_else(default_node_dir);
     let mut config = load_node_config(&base_dir).await?;
     let rig = Arc::new(RigService::new(base_dir.clone(), None));
+    spawn_auto_update(Arc::clone(&rig));
     let mut first_boot_warnings = Vec::new();
     let mut first_boot_added = Vec::new();
 

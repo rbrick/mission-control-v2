@@ -156,7 +156,13 @@ For headless mini PCs or Raspberry Pi piers, the service installer sets up `disc
 <details>
 <summary><strong>Self-Updating Binaries (SHA-256 Verified)</strong></summary>
 
-Both the server and rig node can update themselves directly from GitHub Releases, verifying downloads against `SHA256SUMS.txt` before swapping the executable:
+Everything keeps itself up to date:
+
+- **Rig node** checks GitHub Releases every 6 hours, verifies the download against `SHA256SUMS.txt`, swaps the executable and restarts. It never updates while a rig is running a sequence. Turn it off per rig PC in the app (rig → Settings → *Update automatically*).
+- **Standalone server** does the same.
+- **Desktop app** downloads signed updates in the background and asks before restarting into them (Windows, macOS, Linux AppImage).
+
+Set `DISCOVERY_AUTO_UPDATE=0` to turn automatic updates off for any of them. You can also update by hand:
 
 ```bash
 discovery-node update --check     # Check for updates without installing

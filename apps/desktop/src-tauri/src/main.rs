@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, RunEvent, State, Url};
 use tauri_runtime::ResizeDirection;
 
+mod updater;
+
 /// What the app opens: the server it hosts itself, or one elsewhere.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "camelCase")]
@@ -424,7 +426,10 @@ fn main() {
     tauri::Builder::default()
         .enable_macos_default_menu(false)
         .plugin(window_chrome())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
+            updater::spawn(app.handle().clone());
             let settings_path = app.path().app_config_dir()?.join("connection.json");
             let connection: Connection = std::fs::read_to_string(&settings_path)
                 .ok()

@@ -878,6 +878,7 @@ pub fn merge_discovered_rigs(
         pier_camera_rtsp_url: current.pier_camera_rtsp_url.clone(),
         camera_server: current.camera_server.clone(),
         sequences: current.sequences.clone(),
+        auto_update: current.auto_update,
     };
 
     (observatory, added)

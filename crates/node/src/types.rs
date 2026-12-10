@@ -1090,7 +1090,7 @@ impl Default for CameraServerConfig {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ObservatorySettings {
     #[serde(default)]
@@ -1103,6 +1103,22 @@ pub struct ObservatorySettings {
     pub camera_server: CameraServerConfig,
     #[serde(default)]
     pub sequences: Vec<ObservatorySequence>,
+    /// Install new releases of this node on its own (never while a rig is imaging).
+    #[serde(default = "default_true")]
+    pub auto_update: bool,
+}
+
+impl Default for ObservatorySettings {
+    fn default() -> Self {
+        Self {
+            rigs: Vec::new(),
+            default_rig_id: None,
+            pier_camera_rtsp_url: String::new(),
+            camera_server: CameraServerConfig::default(),
+            sequences: Vec::new(),
+            auto_update: true,
+        }
+    }
 }
 
 impl ObservatorySettings {
@@ -1390,6 +1406,16 @@ pub struct NodeHealthResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_update_is_on_unless_turned_off() {
+        let old: ObservatorySettings = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(old.auto_update);
+        assert!(ObservatorySettings::default().auto_update);
+        let off: ObservatorySettings =
+            serde_json::from_value(serde_json::json!({ "autoUpdate": false })).unwrap();
+        assert!(!off.auto_update);
+    }
 
     #[test]
     fn camera_exposure_defaults_and_limits() {

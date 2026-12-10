@@ -192,7 +192,21 @@ async fn wait_for_shutdown_signal() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
+/// Keeps a standalone server on the latest release unless `DISCOVERY_AUTO_UPDATE=0`. (The desktop
+/// app hosts the server itself and updates through its own updater.)
+fn spawn_auto_update() {
+    use discovery_node::update::{auto_update_disabled_by_env, auto_update_loop, UpdateGate, DEFAULT_REPO};
+    if auto_update_disabled_by_env() {
+        return;
+    }
+    let repo = std::env::var("DISCOVERY_UPDATE_REPO").unwrap_or_else(|_| DEFAULT_REPO.to_string());
+    let token = std::env::var("GH_TOKEN").ok().filter(|t| !t.is_empty());
+    tokio::spawn(auto_update_loop("discovery-server", repo, token, || async { UpdateGate::Ready }));
+}
+
 async fn run_serve(args: ServeArgs) -> Result<(), String> {
+    discovery_node::update::wait_if_restarted_after_update().await;
+    spawn_auto_update();
     if args.host == "0.0.0.0" || args.host == "::" {
         eprintln!(
             "Warning: binding plaintext HTTP on {} exposes traffic on the network; prefer 127.0.0.1 or put a TLS proxy in front.",
