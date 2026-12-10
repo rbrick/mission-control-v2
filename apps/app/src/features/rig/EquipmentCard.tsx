@@ -224,6 +224,8 @@ function DeviceActions({
 
 const HAS_ACTIONS = new Set<ObservatoryDeviceKind>(["mount", "camera", "filterWheel", "focuser", "guider", "flatPanel", "dome"]);
 
+type Busy = ObservatoryDeviceKind | "connectAll" | "disconnectAll";
+
 export function EquipmentCard({
   status,
   onSetUp,
@@ -234,7 +236,7 @@ export function EquipmentCard({
   const { client, activeRigId, refreshStatus } = useNode();
   const [open, setOpen] = React.useState<ObservatoryDeviceKind | null>(null);
   const [showOtherDevices, setShowOtherDevices] = React.useState(false);
-  const [busy, setBusy] = React.useState<ObservatoryDeviceKind | "all" | null>(null);
+  const [busy, setBusy] = React.useState<Busy | null>(null);
   const running = React.useRef(false);
   const [feedback, setFeedback] = React.useState<{ ok: boolean; text: string } | null>(null);
   const { present, missing } = splitDevices(status);
@@ -246,7 +248,7 @@ export function EquipmentCard({
   const rows = [...present, ...unverified.filter((device) => device.kind === "mount" || showOtherDevices)];
 
   const runCommands = async (
-    kind: ObservatoryDeviceKind | "all",
+    kind: Busy,
     commands: ReadonlyArray<{ command: ObservatoryEquipmentCommand; label?: string }>,
     done: string,
   ) => {
@@ -261,7 +263,7 @@ export function EquipmentCard({
         try {
           const res = await client.equipmentCommand(command, activeRigId);
           if (!res.ok) failures.push(label ? `${label}: ${res.detail}` : res.detail);
-          else if (kind !== "all") success = res.message ?? done;
+          else if (kind !== "connectAll" && kind !== "disconnectAll") success = res.message ?? done;
         } catch (cause) {
           const detail = cause instanceof Error ? cause.message : String(cause);
           failures.push(label ? `${label}: ${detail}` : detail);
@@ -277,7 +279,10 @@ export function EquipmentCard({
 
   const run = (kind: ObservatoryDeviceKind, command: ObservatoryEquipmentCommand, done: string) =>
     runCommands(kind, [{ command }], done);
+  const connected = present.filter((device) => device.connected);
   const disconnected = [...present.filter((device) => !device.connected), ...unverified];
+  const allConnected = connected.length > 0 && disconnected.length === 0;
+  const showDisconnectAll = busy === "disconnectAll" || (busy !== "connectAll" && allConnected);
 
   return (
     <View className="overflow-hidden rounded-2xl border border-border bg-card">
@@ -287,13 +292,36 @@ export function EquipmentCard({
           <Button
             variant="outline"
             size="sm"
-            disabled={busy !== null || disconnected.length === 0}
-            onPress={() => void runCommands("all", disconnected.map(({ kind }) => ({
-              label: DEVICE_LABEL[kind],
-              command: { target: "device", kind, action: "connect" },
-            })), "All equipment connected.")}
+            disabled={busy !== null || (!showDisconnectAll && disconnected.length === 0)}
+            onPress={() =>
+              showDisconnectAll
+                ? void runCommands(
+                    "disconnectAll",
+                    connected.map(({ kind }) => ({
+                      label: DEVICE_LABEL[kind],
+                      command: { target: "device", kind, action: "disconnect" },
+                    })),
+                    "All equipment disconnected.",
+                  )
+                : void runCommands(
+                    "connectAll",
+                    disconnected.map(({ kind }) => ({
+                      label: DEVICE_LABEL[kind],
+                      command: { target: "device", kind, action: "connect" },
+                    })),
+                    "All equipment connected.",
+                  )
+            }
           >
-            <Text>{busy === "all" ? "Connecting…" : "Connect All"}</Text>
+            <Text>
+              {busy === "connectAll"
+                ? "Connecting…"
+                : busy === "disconnectAll"
+                  ? "Disconnecting…"
+                  : showDisconnectAll
+                    ? "Disconnect All"
+                    : "Connect All"}
+            </Text>
           </Button>
         ) : null}
       </View>
@@ -306,7 +334,12 @@ export function EquipmentCard({
 
       {rows.map((device) => {
         const Icon = ICON[device.kind];
-        const reading = device.connected ? deviceReading(device.kind, status) : "Disconnected";
+        const reading =
+          !device.connected && busy === device.kind
+            ? "Connecting…"
+            : device.connected
+              ? deviceReading(device.kind, status)
+              : "Disconnected";
         const expandable = device.connected && online && HAS_ACTIONS.has(device.kind);
         const isOpen = expandable && open === device.kind;
         return (
@@ -334,7 +367,7 @@ export function EquipmentCard({
                   ) : null}
                 </View>
               </Pressable>
-              {device.connected ? <Switch
+              <Switch
                 checked={device.connected}
                 disabled={!online || busy !== null}
                 accessibilityLabel={`${device.connected ? "Disconnect" : "Connect"} ${DEVICE_LABEL[device.kind]}`}
@@ -345,17 +378,7 @@ export function EquipmentCard({
                     next ? "Connected." : "Disconnected.",
                   )
                 }
-              /> : (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={!online || busy !== null}
-                  accessibilityLabel={`Connect ${DEVICE_LABEL[device.kind]}`}
-                  onPress={() => void run(device.kind, { target: "device", kind: device.kind, action: "connect" }, "Connected.")}
-                >
-                  <Text>{busy === device.kind ? "Connecting…" : "Connect"}</Text>
-                </Button>
-              )}
+              />
             </View>
             {isOpen ? (
               <View className="flex-row flex-wrap gap-2 px-4 pb-3 pl-15">
