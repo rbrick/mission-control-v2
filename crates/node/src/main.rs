@@ -248,9 +248,8 @@ fn spawn_auto_update(rig: Arc<RigService>) {
     }
     let repo = std::env::var("DISCOVERY_UPDATE_REPO").unwrap_or_else(|_| DEFAULT_REPO.to_string());
     let token = std::env::var("GH_TOKEN").ok().filter(|t| !t.is_empty());
-    tokio::spawn(auto_update_loop("discovery-node", repo, token, move || {
-        let rig = Arc::clone(&rig);
-        async move {
+    tokio::spawn(async move {
+        auto_update_loop("discovery-node", repo, token, || async {
             let Ok(config) = rig.get_config().await else {
                 return UpdateGate::Busy;
             };
@@ -264,8 +263,10 @@ fn spawn_auto_update(rig: Arc<RigService>) {
                 }
             }
             UpdateGate::Ready
-        }
-    }));
+        }).await;
+        rig.dispose().await;
+        discovery_node::update::restart_after_update();
+    });
 }
 
 struct RunningNode {
@@ -380,6 +381,7 @@ async fn check_for_updates_from_tray(rig: &RigService) {
         ),
         Ok(UpdateOutcome::Updated { to, .. }) => {
             eprintln!("Tray update: installed discovery-node {to}; restarting.");
+            rig.dispose().await;
             restart_after_update();
         }
         Err(err) => notify(format!("Couldn't check for updates: {err}"), true),

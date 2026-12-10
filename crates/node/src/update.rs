@@ -297,7 +297,7 @@ pub fn auto_update_disabled_by_env() -> bool {
 }
 
 /// Checks the latest release every few hours and, when `gate` says the time is right, installs it
-/// and restarts into it. Never returns. Debug builds don't update themselves.
+/// and returns so the node can clean up and restart. Debug builds don't update themselves.
 pub async fn auto_update_loop<F, Fut>(binary: &'static str, repo: String, token: Option<String>, gate: F)
 where
     F: Fn() -> Fut,
@@ -327,7 +327,7 @@ where
         match run_update(binary, &repo, token.as_deref(), false).await {
             Ok(UpdateOutcome::Updated { from, to, .. }) => {
                 eprintln!("Auto-update: installed {binary} {to} (was {from}); restarting.");
-                restart_after_update();
+                return;
             }
             Ok(_) => {}
             Err(err) => eprintln!("Auto-update: {err}"),

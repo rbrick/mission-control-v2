@@ -78,13 +78,55 @@ struct SharedCameraFeed {
 struct ManagedCameraChild {
     child: Child,
     output: Arc<Mutex<String>>,
+    #[cfg(windows)]
+    _job: std::os::windows::io::OwnedHandle,
+}
+
+#[cfg(windows)]
+fn spawn_in_camera_job(
+    cmd: &mut Command,
+) -> std::io::Result<(Child, std::os::windows::io::OwnedHandle)> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+
+    // Windows closes this handle even when the node is terminated without running cleanup.
+    let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    if raw.is_null() {
+        return Err(std::io::Error::last_os_error());
+    }
+    let job = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    let set = unsafe {
+        SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            std::ptr::from_ref(&limits).cast(),
+            std::mem::size_of_val(&limits) as u32,
+        )
+    };
+    if set == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let child = cmd.spawn()?;
+    let process = child.raw_handle().ok_or_else(|| {
+        std::io::Error::other("The camera process exited during startup")
+    })?;
+    if unsafe { AssignProcessToJobObject(job.as_raw_handle(), process) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok((child, job))
 }
 
 pub struct CameraManager {
     base_dir: PathBuf,
     managed: Arc<Mutex<Option<ManagedCameraChild>>>,
     last_error: Arc<Mutex<Option<String>>>,
-    lock: Mutex<()>,
+    shutting_down: Mutex<bool>,
     feeds: Mutex<HashMap<String, Arc<SharedCameraFeed>>>,
 }
 
@@ -94,7 +136,7 @@ impl CameraManager {
             base_dir,
             managed: Arc::new(Mutex::new(None)),
             last_error: Arc::new(Mutex::new(None)),
-            lock: Mutex::new(()),
+            shutting_down: Mutex::new(false),
             feeds: Mutex::new(HashMap::new()),
         }
     }
@@ -285,7 +327,15 @@ impl CameraManager {
         action: ObservatoryCameraServerAction,
         settings: &ObservatorySettings,
     ) -> ObservatoryCameraServerStatus {
-        let _lock = self.lock.lock().await;
+        let shutting_down = self.shutting_down.lock().await;
+        if *shutting_down && action == ObservatoryCameraServerAction::Start {
+            return ObservatoryCameraServerStatus {
+                running: false,
+                detail: Some("The node is shutting down.".into()),
+                installed: None,
+                devices: None,
+            };
+        }
         let running = self.is_managed_running().await;
         let installed = tokio::fs::metadata(self.astrocam_default_exe())
             .await
@@ -544,14 +594,26 @@ impl CameraManager {
 
         let mut cmd = Command::new(&executable);
         cmd.args(&args)
+            .kill_on_drop(true)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         #[cfg(windows)]
         cmd.creation_flags(0x08000000);
 
-        let mut child = match cmd.spawn() {
-            Ok(c) => c,
+        #[cfg(windows)]
+        let spawned = spawn_in_camera_job(&mut cmd);
+        #[cfg(not(windows))]
+        let spawned = cmd.spawn();
+        #[cfg(windows)]
+        let (mut child, job);
+        #[cfg(not(windows))]
+        let mut child;
+        match spawned {
+            #[cfg(windows)]
+            Ok(spawned) => (child, job) = spawned,
+            #[cfg(not(windows))]
+            Ok(spawned) => child = spawned,
             Err(e) => {
                 return ObservatoryCameraServerStatus {
                     running: false,
@@ -560,7 +622,7 @@ impl CameraManager {
                     devices: None,
                 }
             }
-        };
+        }
 
         let output = Arc::new(Mutex::new(String::new()));
         if let Some(mut stdout) = child.stdout.take() {
@@ -598,7 +660,12 @@ impl CameraManager {
             });
         }
 
-        *self.managed.lock().await = Some(ManagedCameraChild { child, output: Arc::clone(&output) });
+        *self.managed.lock().await = Some(ManagedCameraChild {
+            child,
+            output: Arc::clone(&output),
+            #[cfg(windows)]
+            _job: job,
+        });
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
         while tokio::time::Instant::now() < deadline {
@@ -817,11 +884,9 @@ impl CameraManager {
     }
 
     pub async fn dispose(&self) {
+        let mut shutting_down = self.shutting_down.lock().await;
+        *shutting_down = true;
         self.kill_managed().await;
-        let mut feeds = self.feeds.lock().await;
-        for (_, feed) in feeds.drain() {
-            feed.task.abort();
-        }
     }
 }
 
@@ -857,6 +922,26 @@ fn verify_astrocam_sha256(bytes: &[u8], expected_hex: &str) -> Result<(), String
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn closing_camera_job_terminates_child() {
+        let mut cmd = tokio::process::Command::new("cmd.exe");
+        cmd.args(["/d", "/c", "pause"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let (mut child, job) = super::spawn_in_camera_job(&mut cmd).unwrap();
+        let _stdin = child.stdin.take().unwrap();
+        assert!(child.try_wait().unwrap().is_none());
+
+        drop(job);
+        let status = tokio::time::timeout(std::time::Duration::from_secs(5), child.wait())
+            .await
+            .expect("closing the camera job should stop its child")
+            .unwrap();
+        assert!(!status.success());
+    }
+
     use super::*;
 
     #[test]
