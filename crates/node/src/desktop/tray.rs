@@ -17,6 +17,8 @@ use super::win;
 
 pub enum TrayCommand {
     Rescan,
+    SetAutoUpdate(bool),
+    CheckForUpdates,
     Quit,
 }
 
@@ -74,15 +76,22 @@ pub fn spawn_tray(
     snapshot: SharedSnapshot,
     port: u16,
     log_dir: PathBuf,
+    auto_update: bool,
     commands: UnboundedSender<TrayCommand>,
 ) {
     std::thread::Builder::new()
         .name("tray".into())
-        .spawn(move || run(snapshot, port, log_dir, commands))
+        .spawn(move || run(snapshot, port, log_dir, auto_update, commands))
         .expect("start tray thread");
 }
 
-fn run(snapshot: SharedSnapshot, port: u16, log_dir: PathBuf, commands: UnboundedSender<TrayCommand>) {
+fn run(
+    snapshot: SharedSnapshot,
+    port: u16,
+    log_dir: PathBuf,
+    auto_update: bool,
+    commands: UnboundedSender<TrayCommand>,
+) {
     let status = MenuItem::new("Starting…", false, None);
     let server = MenuItem::new("Not paired yet", false, None);
     let open_pairing = MenuItem::new("Pair with Discovery…", true, None);
@@ -94,6 +103,9 @@ fn run(snapshot: SharedSnapshot, port: u16, log_dir: PathBuf, commands: Unbounde
         install::autostart_enabled(),
         None,
     );
+    let version = MenuItem::new(concat!("Discovery Node v", env!("CARGO_PKG_VERSION")), false, None);
+    let auto_update = CheckMenuItem::new("Update automatically", true, auto_update, None);
+    let check_updates = MenuItem::new("Check for updates", true, None);
     let logs = MenuItem::new("Open logs folder", true, None);
     let quit = MenuItem::new("Quit", true, None);
     let menu = Menu::new();
@@ -108,6 +120,10 @@ fn run(snapshot: SharedSnapshot, port: u16, log_dir: PathBuf, commands: Unbounde
         &separator(),
         &autostart,
         &logs,
+        &separator(),
+        &version,
+        &auto_update,
+        &check_updates,
         &separator(),
         &quit,
     ])
@@ -188,6 +204,10 @@ fn run(snapshot: SharedSnapshot, port: u16, log_dir: PathBuf, commands: Unbounde
                     autostart.set_checked(install::autostart_enabled());
                     win::message_box(&format!("Couldn't change start at sign-in: {err}"), true);
                 }
+            } else if id == auto_update.id() {
+                let _ = commands.send(TrayCommand::SetAutoUpdate(auto_update.is_checked()));
+            } else if id == check_updates.id() {
+                let _ = commands.send(TrayCommand::CheckForUpdates);
             } else if id == logs.id() {
                 win::open(&log_dir);
             } else if id == quit.id() {

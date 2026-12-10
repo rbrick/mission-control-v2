@@ -265,13 +265,22 @@ export function PierCameraSettingsCard() {
         </View>
 
         {cameraServer.camera === "zwo" ? (
-          <ExposureSettings
-            key={`${cameraServer.gain}-${cameraServer.maxExposureMs}`}
-            gain={cameraServer.gain}
-            maxExposureMs={cameraServer.maxExposureMs}
-            disabled={busy !== null}
-            onSave={(gain, maxExposureMs) => void saveExposure(gain, maxExposureMs)}
-          />
+          typeof cameraServer.gain === "number" && typeof cameraServer.maxExposureMs === "number" ? (
+            <ExposureSettings
+              key={`${cameraServer.gain}-${cameraServer.maxExposureMs}`}
+              gain={cameraServer.gain}
+              maxExposureMs={cameraServer.maxExposureMs}
+              disabled={busy !== null}
+              onSave={(gain, maxExposureMs) => void saveExposure(gain, maxExposureMs)}
+            />
+          ) : (
+            <Alert variant="warning">
+              <AlertDescription>
+                Low-light gain and max exposure controls require a newer version of the rig PC node.
+                Update the rig PC (check Settings → Versions) to apply custom exposure settings.
+              </AlertDescription>
+            </Alert>
+          )
         ) : null}
 
         <View className="flex-row flex-wrap gap-2">

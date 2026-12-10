@@ -2,6 +2,18 @@
   const action = (name) => window.location.assign(`https://discovery-window.invalid/${name}`);
   const CONTROLS = __WINDOW_CONTROLS__;
 
+  // What the app's Settings page sees of the desktop shell. The state arrives from Rust once each
+  // page loads (and after every change), then a "discovery-desktop" event tells the page.
+  window.discoveryDesktop = {
+    state: null,
+    setAutoUpdate: (on) => action(on ? "updates/auto-on" : "updates/auto-off"),
+    checkForUpdates: () => action("updates/check"),
+  };
+  window.__discoveryDesktopState = (state) => {
+    window.discoveryDesktop.state = state;
+    window.dispatchEvent(new CustomEvent("discovery-desktop", { detail: state }));
+  };
+
   const BUTTON_HTML = {
     minimize: `<button data-action="minimize" aria-label="Minimize" title="Minimize">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg>

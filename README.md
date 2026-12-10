@@ -158,9 +158,9 @@ For headless mini PCs or Raspberry Pi piers, the service installer sets up `disc
 
 Everything keeps itself up to date:
 
-- **Rig node** checks GitHub Releases every 6 hours, verifies the download against `SHA256SUMS.txt`, swaps the executable and restarts. It never updates while a rig is running a sequence. Turn it off per rig PC in the app (rig → Settings → *Update automatically*).
+- **Rig node** checks GitHub Releases every 6 hours, verifies the download against `SHA256SUMS.txt`, swaps the executable and restarts. It never updates while a rig is running a sequence. On Windows, turn it off or check right away from the Discovery Node tray icon (*Update automatically*, *Check for updates*).
 - **Standalone server** does the same.
-- **Desktop app** downloads signed updates in the background and asks before restarting into them (Windows, macOS, Linux AppImage).
+- **Desktop app** downloads signed updates in the background and asks before restarting into them (Windows, macOS, Linux AppImage). Turn it off or check right away in Settings → *App updates*.
 
 Set `DISCOVERY_AUTO_UPDATE=0` to turn automatic updates off for any of them. You can also update by hand:
 

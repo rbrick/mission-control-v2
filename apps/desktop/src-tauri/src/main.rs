@@ -12,6 +12,7 @@ use discovery_server::host::{
     host, verify_running_server_identity, HostOptions, HostedServer, DEFAULT_PORT,
 };
 use serde::{Deserialize, Serialize};
+use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Manager, RunEvent, State, Url};
 use tauri_runtime::ResizeDirection;
 
@@ -392,6 +393,17 @@ fn window_chrome() -> tauri::plugin::TauriPlugin<tauri::Wry> {
                 "/close" => window.close(),
                 "/connection" => webview.navigate(launcher_url()),
                 "/reload" => webview.eval("location.reload()"),
+                "/updates/auto-on" | "/updates/auto-off" => {
+                    if let Some(settings) = webview.try_state::<updater::UpdateSettings>() {
+                        settings.set_auto_update(url.path() == "/updates/auto-on");
+                    }
+                    updater::publish_state(webview);
+                    Ok(())
+                }
+                "/updates/check" => {
+                    updater::check_now(webview.app_handle().clone());
+                    Ok(())
+                }
                 "/devtools" => {
                     if webview.is_devtools_open() {
                         webview.close_devtools();
@@ -412,6 +424,11 @@ fn window_chrome() -> tauri::plugin::TauriPlugin<tauri::Wry> {
             };
             false
         })
+        .on_page_load(|webview, payload| {
+            if matches!(payload.event(), PageLoadEvent::Finished) {
+                updater::publish_state(webview);
+            }
+        })
         .build()
 }
 
@@ -429,8 +446,10 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
+            let config_dir = app.path().app_config_dir()?;
+            app.manage(updater::UpdateSettings::load(config_dir.join("updates.json")));
             updater::spawn(app.handle().clone());
-            let settings_path = app.path().app_config_dir()?.join("connection.json");
+            let settings_path = config_dir.join("connection.json");
             let connection: Connection = std::fs::read_to_string(&settings_path)
                 .ok()
                 .and_then(|raw| serde_json::from_str(&raw).ok())

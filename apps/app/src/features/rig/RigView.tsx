@@ -5,7 +5,6 @@ import { Pressable, View } from "react-native";
 import { StatusPill } from "../../components/StatusPill";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
-import { Switch } from "../../components/ui/switch";
 import { Text } from "../../components/ui/text";
 import { nodeLabel } from "../../lib/fleet";
 import { rigActivity } from "../../lib/rigStatus";
@@ -149,40 +148,6 @@ function RigActions({ wide }: { readonly wide: boolean }) {
   );
 }
 
-/** Whether the rig PC installs new node releases on its own. */
-function AutoUpdateRow() {
-  const { client, config, refreshConfig } = useNode();
-  const [saving, setSaving] = React.useState(false);
-  const [error, setError] = React.useState<string | null>(null);
-  if (!client || !config) return null;
-  const set = async (autoUpdate: boolean) => {
-    setSaving(true);
-    setError(null);
-    try {
-      await client.patchConfig({ autoUpdate });
-      await refreshConfig();
-    } catch (cause) {
-      setError(message(cause));
-    } finally {
-      setSaving(false);
-    }
-  };
-  return (
-    <View className="gap-1 border-t border-border pt-3">
-      <View className="flex-row items-center gap-3">
-        <Switch checked={config.autoUpdate} disabled={saving} onCheckedChange={(next) => void set(next)} />
-        <View className="flex-1">
-          <Text className="text-sm">Update automatically</Text>
-          <Text className="text-xs text-muted-foreground">
-            Checks for a new version every few hours and installs it, never while a rig is imaging.
-          </Text>
-        </View>
-      </View>
-      {error ? <Text className="text-xs text-destructive">{error}</Text> : null}
-    </View>
-  );
-}
-
 function ForgetRigPc({ onForgot }: { readonly onForgot: () => void }) {
   const { activeNodeId, nodes, removeNode } = useNode();
   const node = nodes?.find((n) => n.id === activeNodeId);
@@ -225,7 +190,6 @@ function ForgetRigPc({ onForgot }: { readonly onForgot: () => void }) {
       </View>
       {confirming ? <Text className="text-xs text-muted-foreground">This removes every telescope on this connection from the fleet.</Text> : null}
       {error ? <Text className="text-xs text-destructive">{error}</Text> : null}
-      <AutoUpdateRow />
     </View>
   );
 }

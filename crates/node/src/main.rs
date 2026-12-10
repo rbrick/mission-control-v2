@@ -349,6 +349,43 @@ async fn run_serve(args: ServeArgs) -> Result<(), String> {
     Ok(())
 }
 
+/// Shows a message box without blocking the node.
+#[cfg(windows)]
+fn notify(text: String, is_error: bool) {
+    std::thread::spawn(move || desktop::message_box(&text, is_error));
+}
+
+/// "Check for updates" in the tray: installs a newer release right away and restarts into it,
+/// unless a rig is in the middle of a sequence.
+#[cfg(windows)]
+async fn check_for_updates_from_tray(rig: &RigService) {
+    use discovery_node::update::{restart_after_update, run_update, UpdateOutcome, DEFAULT_REPO};
+    let repo = std::env::var("DISCOVERY_UPDATE_REPO").unwrap_or_else(|_| DEFAULT_REPO.to_string());
+    let token = std::env::var("GH_TOKEN").ok().filter(|t| !t.is_empty());
+    let busy = match rig.get_config().await {
+        Ok(config) => {
+            let mut busy = false;
+            for configured in &config.observatory.rigs {
+                busy |= rig.status(Some(configured.id())).await.sequence.is_some_and(|s| s.running);
+            }
+            busy
+        }
+        Err(_) => false,
+    };
+    match run_update("discovery-node", &repo, token.as_deref(), busy).await {
+        Ok(UpdateOutcome::UpToDate { version }) => notify(format!("Discovery Node is up to date (v{version})."), false),
+        Ok(UpdateOutcome::Available { latest, .. }) => notify(
+            format!("Discovery Node v{latest} is available. A rig is imaging, so try again once the sequence finishes."),
+            false,
+        ),
+        Ok(UpdateOutcome::Updated { to, .. }) => {
+            eprintln!("Tray update: installed discovery-node {to}; restarting.");
+            restart_after_update();
+        }
+        Err(err) => notify(format!("Couldn't check for updates: {err}"), true),
+    }
+}
+
 #[cfg(windows)]
 async fn run_tray(args: ServeArgs) -> Result<(), String> {
     use discovery_node::pairing::{pairing_snapshot, PairingState};
@@ -380,8 +417,9 @@ async fn run_tray(args: ServeArgs) -> Result<(), String> {
         }
     });
 
+    let auto_update = rig.get_config().await.map(|c| c.observatory.auto_update).unwrap_or(true);
     let (tx, mut commands) = unbounded_channel();
-    desktop::spawn_tray(snapshot, started.port, base_dir.clone(), tx);
+    desktop::spawn_tray(snapshot, started.port, base_dir.clone(), auto_update, tx);
     loop {
         tokio::select! {
             command = commands.recv() => match command {
@@ -393,6 +431,12 @@ async fn run_tray(args: ServeArgs) -> Result<(), String> {
                     Ok(result) => println!("Rescan found no new rigs. {}", result.discovery.warnings.join(" ")),
                     Err(err) => println!("Rescan failed: {err}"),
                 },
+                Some(desktop::TrayCommand::SetAutoUpdate(on)) => {
+                    if let Err(err) = rig.patch_observatory(serde_json::json!({ "autoUpdate": on })).await {
+                        notify(format!("Couldn't change automatic updates: {err}"), true);
+                    }
+                }
+                Some(desktop::TrayCommand::CheckForUpdates) => check_for_updates_from_tray(&rig).await,
                 Some(desktop::TrayCommand::Quit) | None => break,
             },
             _ = wait_for_shutdown_signal() => break,
