@@ -148,24 +148,24 @@ impl<'a> NinaSeqBuilder<'a> {
     }
 
     fn coordinates(&mut self) -> Value {
-        let (ra_h, ra_m, ra_s) = sexagesimal((self.sequence.target.ra_deg % 360.0) / 15.0);
+        let (ra_h, ra_m, ra_s) = sexagesimal(self.sequence.target.ra_deg.rem_euclid(360.0) / 15.0);
         let (dec_d, dec_m, dec_s) = sexagesimal(self.sequence.target.dec_deg.abs());
         let neg = self.sequence.target.dec_deg < 0.0;
-        let signed_deg: i64 = if neg {
-            -(dec_d as i64)
-        } else {
-            dec_d as i64
-        };
+        // NINA's InputCoordinates deserializes properties in JSON key order. Because serde_json
+        // emits object keys alphabetically, DecDegrees/DecMinutes/DecSeconds are applied while
+        // NegativeDec is still false, and InputCoordinates.OnDeserialized negates Coordinates.Dec
+        // afterward when NegativeDec is true. Passing signed DecDegrees before NegativeDec made
+        // NINA add minutes/seconds in the wrong direction (-dec_d + dec_m/60 + dec_s/3600).
         serde_json::json!({
             "$id": self.id(),
             "$type": "NINA.Astrometry.InputCoordinates, NINA.Astrometry",
+            "DecDegrees": dec_d,
+            "DecMinutes": dec_m,
+            "DecSeconds": dec_s,
+            "NegativeDec": neg,
             "RAHours": ra_h,
             "RAMinutes": ra_m,
             "RASeconds": ra_s,
-            "NegativeDec": neg,
-            "DecDegrees": signed_deg,
-            "DecMinutes": dec_m,
-            "DecSeconds": dec_s,
         })
     }
 
@@ -2174,6 +2174,80 @@ mod tests {
         assert!(!without.contains("WhenPlugin"), "NINA can't load Powerups items without the plugin");
         let unknown = to_nina_sequence_json(&m42_plan(), &plan, &ha_filter(), None);
         assert!(!unknown.contains("WhenPlugin"), "left out when NINA can't say");
+    }
+
+    #[test]
+    fn negative_declination_deserializes_accurately_in_nina_key_order() {
+        // Mirrors NINA.Astrometry.InputCoordinates property setters + OnDeserialized in JSON key order.
+        fn simulate_nina_dec(coords: &serde_json::Map<String, Value>) -> f64 {
+            let mut dec = 0.0_f64;
+            let mut neg = false;
+            let cur_min = |d: f64| -> f64 {
+                let mut m = (d.abs() * 60.0) % 60.0;
+                let s = ((d.abs() * 3600.0) % 60.0).round() as i64;
+                if s > 59 {
+                    m += 1.0;
+                }
+                m.floor()
+            };
+            let cur_sec = |d: f64| -> f64 {
+                let s = ((d.abs() * 3600.0) % 60.0 * 1e5).round() / 1e5;
+                if s >= 60.0 { 0.0 } else { s }
+            };
+            for (k, v) in coords {
+                match k.as_str() {
+                    "NegativeDec" => neg = v.as_bool().unwrap(),
+                    "DecDegrees" => {
+                        let deg = v.as_f64().unwrap();
+                        let (m, s) = (cur_min(dec), cur_sec(dec));
+                        dec = if neg { deg - m / 60.0 - s / 3600.0 } else { deg + m / 60.0 + s / 3600.0 };
+                    }
+                    "DecMinutes" => {
+                        let m = v.as_f64().unwrap();
+                        dec = if neg { dec + cur_min(dec) / 60.0 - m / 60.0 } else { dec - cur_min(dec) / 60.0 + m / 60.0 };
+                    }
+                    "DecSeconds" => {
+                        let s = v.as_f64().unwrap();
+                        dec = if neg { dec + cur_sec(dec) / 3600.0 - s / 3600.0 } else { dec - cur_sec(dec) / 3600.0 + s / 3600.0 };
+                    }
+                    _ => {}
+                }
+            }
+            if neg && dec > 0.0 {
+                dec = -dec;
+            }
+            dec
+        }
+
+        fn find_coords<'a>(val: &'a Value) -> Option<&'a serde_json::Map<String, Value>> {
+            match val {
+                Value::Object(map) => {
+                    if map
+                        .get("$type")
+                        .and_then(Value::as_str)
+                        .is_some_and(|t| t.contains("InputCoordinates"))
+                    {
+                        return Some(map);
+                    }
+                    map.values().find_map(find_coords)
+                }
+                Value::Array(items) => items.iter().find_map(find_coords),
+                _ => None,
+            }
+        }
+
+        for expected in [-2.45_f64, -5.39, -0.5, -24.1234, 0.0, 41.2689] {
+            let mut seq = m42_plan();
+            seq.target.dec_deg = expected;
+            let raw = to_nina_sequence_json(&seq, &default_plan(), &ha_filter(), None);
+            let parsed: Value = serde_json::from_str(&raw).expect("valid JSON");
+            let coords = find_coords(&parsed).expect("InputCoordinates object");
+            let got = simulate_nina_dec(coords);
+            assert!(
+                (got - expected).abs() < 1e-3,
+                "expected {expected}°, NINA would deserialize {got}° from {coords:?}"
+            );
+        }
     }
 
     #[test]
