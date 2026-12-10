@@ -20,7 +20,7 @@ const MAX_LATENCY_SEC = 1;
 const KEEP_BEHIND_SEC = 10;
 const MAX_QUEUED_SEGMENTS = 90;
 const MIN_SEEK_INTERVAL_MS = 1000;
-const CONNECT_TIMEOUT_MS = 20_000;
+const CONNECT_TIMEOUT_MS = 25_000;
 
 const MediaSourceType: typeof MediaSource | undefined =
   (globalThis as { ManagedMediaSource?: typeof MediaSource }).ManagedMediaSource ??
@@ -29,6 +29,7 @@ const MediaSourceType: typeof MediaSource | undefined =
 export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: PierCameraPlayerProps) {
   const videoRef = React.useRef<HTMLVideoElement>(null);
   const [attempt, setAttempt] = React.useState(0);
+  const [failureReason, setFailureReason] = React.useState<string | null>(null);
   const [state, setState] = React.useState<CameraStreamState>(
     MediaSourceType === undefined ? "unsupported" : "connecting",
   );
@@ -37,6 +38,7 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
     const video = videoRef.current;
     if (MediaSourceType === undefined || video === null) return;
     setState("connecting");
+    setFailureReason(null);
     const abort = new AbortController();
     let objectUrl: string | null = null;
     let connectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -57,7 +59,10 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
 
       const failStream = (reason?: string) => {
         if (abort.signal.aborted) return;
-        if (reason) console.warn("[pier-cam]", reason);
+        if (reason) {
+          console.warn("[pier-cam]", reason);
+          setFailureReason(reason);
+        }
         setState("error");
         abort.abort();
       };
@@ -94,9 +99,13 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
         try {
           const { buffered } = sourceBuffer;
           if (buffered.length > 0) {
+            const start = buffered.start(0);
             const end = buffered.end(buffered.length - 1);
             const now = Date.now();
-            if (
+            if (!video.seeking && video.currentTime < start) {
+              lastSeekAt = now;
+              video.currentTime = start;
+            } else if (
               video.readyState >= 2 &&
               !video.seeking &&
               end - video.currentTime > MAX_LATENCY_SEC &&
@@ -105,13 +114,16 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
               lastSeekAt = now;
               video.currentTime = Math.max(buffered.start(buffered.length - 1), end - 0.1);
             }
-            if (video.currentTime - buffered.start(0) > KEEP_BEHIND_SEC * 2) {
-              sourceBuffer.remove(buffered.start(0), video.currentTime - KEEP_BEHIND_SEC);
+            if (video.currentTime - start > KEEP_BEHIND_SEC * 2) {
+              sourceBuffer.remove(start, video.currentTime - KEEP_BEHIND_SEC);
               return;
             }
           }
           const next = queue.shift();
           if (next !== undefined) sourceBuffer.appendBuffer(next.data);
+          if (video.paused && video.readyState >= 2) {
+            void video.play().catch(() => undefined);
+          }
         } catch (cause) {
           failStream(`appendBuffer failed: ${String(cause)}`);
         }
@@ -159,6 +171,7 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
               if (event.type === "error") {
                 console.warn("[pier-cam] socket error:", event.code);
                 clearTimeout(connectTimer);
+                setFailureReason(`Camera stream error (${event.code})`);
                 setState(event.code === "connection" ? "error" : "unsupported");
                 return;
               }
@@ -224,7 +237,7 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
           ) : (
             <>
               <Text className="text-center text-xs text-white">
-                {detail ?? "Pier camera stream unavailable."}
+                {failureReason ?? detail ?? "Pier camera stream unavailable."}
               </Text>
               <Button variant="secondary" size="sm" onPress={() => setAttempt((n) => n + 1)}>
                 <Text>Retry</Text>

@@ -167,6 +167,27 @@ describe("createFmp4Muxer", () => {
     ).toEqual([0, 0, 0, idr.byteLength, ...idr]);
   });
 
+  it("anchors decode time at 0 on the first keyframe even after dropped pre-keyframe slices", () => {
+    const muxer = createFmp4Muxer();
+    expect(muxer.push({ timestamp: 90_000, keyframe: false, data: annexB(slice) })).toEqual([]);
+    expect(muxer.push({ timestamp: 180_000, keyframe: false, data: annexB(slice) })).toEqual([]);
+    const initOut = muxer.push({
+      timestamp: 270_000,
+      keyframe: true,
+      data: annexB(sps720, pps, idr),
+    });
+    expect(initOut.map((output) => output.type)).toEqual(["init"]);
+    const mediaOut = muxer.push({ timestamp: 360_000, keyframe: false, data: annexB(slice) });
+    expect(mediaOut).toHaveLength(1);
+    const data = mediaOut[0]!.data;
+    const [moof] = boxes(data);
+    const traf = child(data, moof!, "traf");
+    const tfdt = child(data, traf, "tfdt");
+    const view = new DataView(data.buffer, data.byteOffset);
+    // First media segment must start at decodeTime 0 so MSE doesn't stall at currentTime = 0.
+    expect(view.getUint32(tfdt.start + 16)).toBe(0);
+  });
+
   it("emits a new init segment when the camera changes resolution", () => {
     const muxer = createFmp4Muxer();
     muxer.push({ timestamp: 0, keyframe: true, data: annexB(sps720, pps, idr) });

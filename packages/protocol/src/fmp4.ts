@@ -357,21 +357,32 @@ export const createFmp4Muxer = () => {
           samples.push(u32(nal.byteLength), nal);
         }
       }
-      const time = decodeTime(frame.timestamp);
-      if (parametersChanged && frame.keyframe && sps !== undefined && pps !== undefined) {
+      if (!initialized) {
+        if (!frame.keyframe || sps === undefined || pps === undefined) return outputs;
+        const size = spsDimensions(sps);
+        if (size === undefined) return outputs;
+        outputs.push({
+          type: "init",
+          codec: `avc1.${hex(sps[1]!)}${hex(sps[2]!)}${hex(sps[3]!)}`,
+          data: initSegment(sps, pps, size.width, size.height),
+        });
+        initialized = true;
+      } else if (parametersChanged && frame.keyframe && sps !== undefined && pps !== undefined) {
         const size = spsDimensions(sps);
         if (size !== undefined) {
+          const time = decodeTime(frame.timestamp);
           outputs.push(...flush(time));
           outputs.push({
             type: "init",
             codec: `avc1.${hex(sps[1]!)}${hex(sps[2]!)}${hex(sps[3]!)}`,
             data: initSegment(sps, pps, size.width, size.height),
           });
-          initialized = true;
+          if (samples.length > 0) held = { time, keyframe: frame.keyframe, sample: concat(samples) };
+          return outputs;
         }
       }
-      // Frames before the first keyframe with parameter sets cannot be decoded.
-      if (!initialized || samples.length === 0) return outputs;
+      if (samples.length === 0) return outputs;
+      const time = decodeTime(frame.timestamp);
       outputs.push(...flush(time));
       held = { time, keyframe: frame.keyframe, sample: concat(samples) };
       return outputs;
