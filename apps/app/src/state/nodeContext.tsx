@@ -169,7 +169,7 @@ export function NodeProvider({ children }: { readonly children: React.ReactNode 
           } catch (cause) {
             if (active) setAutoConnectError(errorText(cause));
           }
-        } else {
+        } else if (!saved.server) {
           const origin = globalThis.location.origin;
           try {
             const res = await fetch(`${origin}/health`);

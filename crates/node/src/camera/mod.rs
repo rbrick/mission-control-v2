@@ -406,6 +406,11 @@ impl CameraManager {
         if let Some(mut mc) = self.managed.lock().await.take() {
             let _ = mc.child.kill().await;
         }
+        let mut feeds = self.feeds.lock().await;
+        for (_, feed) in feeds.drain() {
+            feed.dead.store(true, std::sync::atomic::Ordering::Relaxed);
+            feed.task.abort();
+        }
     }
 
     async fn start_managed_locked(
@@ -792,11 +797,13 @@ impl CameraManager {
             active_count: Arc::clone(&feed.active_count),
         };
         let rx = feed.tx.subscribe();
+        let notified = feed.codec_notify.notified();
+        tokio::pin!(notified);
         let current_codec = feed.codec.read().await.clone();
         let codec = if current_codec.is_some() {
             current_codec
         } else {
-            let _ = tokio::time::timeout(Duration::from_secs(15), feed.codec_notify.notified()).await;
+            let _ = tokio::time::timeout(Duration::from_secs(15), notified).await;
             feed.codec.read().await.clone()
         };
         let replay = feed.group.read().await.clone();

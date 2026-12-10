@@ -20,6 +20,7 @@ const MAX_LATENCY_SEC = 1;
 const KEEP_BEHIND_SEC = 10;
 const MAX_QUEUED_SEGMENTS = 90;
 const MIN_SEEK_INTERVAL_MS = 1000;
+const CONNECT_TIMEOUT_MS = 20_000;
 
 const MediaSourceType: typeof MediaSource | undefined =
   (globalThis as { ManagedMediaSource?: typeof MediaSource }).ManagedMediaSource ??
@@ -37,132 +38,160 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
     if (MediaSourceType === undefined || video === null) return;
     setState("connecting");
     const abort = new AbortController();
-    const mediaSource = new MediaSourceType();
-    const objectUrl = URL.createObjectURL(mediaSource);
-    video.disableRemotePlayback = true;
-    video.src = objectUrl;
-    const muxer = createFmp4Muxer();
-    const queue: Fmp4Output[] = [];
-    let sourceBuffer: SourceBuffer | undefined;
-    let waitForKeyframe = false;
-    let lastSeekAt = 0;
+    let objectUrl: string | null = null;
+    let connectTimer: ReturnType<typeof setTimeout> | undefined;
 
-    const failStream = () => {
+    // Defer MediaSource/decoder setup by one frame so the page paints before WebView2 initializes H.264.
+    const rafId = requestAnimationFrame(() => {
       if (abort.signal.aborted) return;
-      setState("error");
-      abort.abort();
-    };
+      const mediaSource = new MediaSourceType();
+      objectUrl = URL.createObjectURL(mediaSource);
+      video.disableRemotePlayback = true;
+      video.src = objectUrl;
+      const muxer = createFmp4Muxer();
+      const queue: Fmp4Output[] = [];
+      let sourceBuffer: SourceBuffer | undefined;
+      let waitForKeyframe = false;
+      let lastSeekAt = 0;
+      let streaming = false;
 
-    const pump = () => {
-      if (abort.signal.aborted || mediaSource.readyState !== "open") return;
-      if (sourceBuffer === undefined) {
-        const initIndex = queue.findIndex((output) => output.type === "init");
-        if (initIndex < 0) return;
-        const init = queue[initIndex]!;
-        if (init.type !== "init") return;
-        if (initIndex > 0) queue.splice(0, initIndex);
-        const mime = `video/mp4; codecs="${init.codec}"`;
-        if (!MediaSourceType.isTypeSupported(mime)) {
-          setState("unsupported");
-          abort.abort();
-          return;
-        }
-        try {
-          sourceBuffer = mediaSource.addSourceBuffer(mime);
-          sourceBuffer.mode = "segments";
-          sourceBuffer.addEventListener("updateend", pump, { signal: abort.signal });
-          sourceBuffer.addEventListener("error", failStream, { signal: abort.signal });
-        } catch {
-          failStream();
-          return;
-        }
-      }
-      if (sourceBuffer.updating) return;
-      try {
-        const { buffered } = sourceBuffer;
-        if (buffered.length > 0) {
-          const end = buffered.end(buffered.length - 1);
-          const now = Date.now();
-          if (
-            video.readyState >= 2 &&
-            !video.seeking &&
-            end - video.currentTime > MAX_LATENCY_SEC &&
-            now - lastSeekAt >= MIN_SEEK_INTERVAL_MS
-          ) {
-            lastSeekAt = now;
-            video.currentTime = Math.max(buffered.start(buffered.length - 1), end - 0.1);
+      const failStream = (reason?: string) => {
+        if (abort.signal.aborted) return;
+        if (reason) console.warn("[pier-cam]", reason);
+        setState("error");
+        abort.abort();
+      };
+
+      connectTimer = setTimeout(() => {
+        if (!streaming) failStream("Timed out waiting for first pier camera frame.");
+      }, CONNECT_TIMEOUT_MS);
+
+      const pump = () => {
+        if (abort.signal.aborted || mediaSource.readyState !== "open") return;
+        if (sourceBuffer === undefined) {
+          const initIndex = queue.findIndex((output) => output.type === "init");
+          if (initIndex < 0) return;
+          const init = queue[initIndex]!;
+          if (init.type !== "init") return;
+          if (initIndex > 0) queue.splice(0, initIndex);
+          const mime = `video/mp4; codecs="${init.codec}"`;
+          if (!MediaSourceType.isTypeSupported(mime)) {
+            setState("unsupported");
+            abort.abort();
+            return;
           }
-          if (video.currentTime - buffered.start(0) > KEEP_BEHIND_SEC * 2) {
-            sourceBuffer.remove(buffered.start(0), video.currentTime - KEEP_BEHIND_SEC);
+          try {
+            sourceBuffer = mediaSource.addSourceBuffer(mime);
+            sourceBuffer.mode = "segments";
+            sourceBuffer.addEventListener("updateend", pump, { signal: abort.signal });
+            sourceBuffer.addEventListener("error", () => failStream("SourceBuffer error"), { signal: abort.signal });
+          } catch (cause) {
+            failStream(`addSourceBuffer failed: ${String(cause)}`);
             return;
           }
         }
-        const next = queue.shift();
-        if (next !== undefined) sourceBuffer.appendBuffer(next.data);
-      } catch {
-        failStream();
-      }
-    };
-
-    const enqueue = (outputs: ReadonlyArray<Fmp4Output>) => {
-      for (const output of outputs) {
-        if (output.type === "media") {
-          if (waitForKeyframe && !output.keyframe) continue;
-          waitForKeyframe = false;
-          if (queue.length >= MAX_QUEUED_SEGMENTS) {
-            queue.splice(0, queue.length, ...queue.filter((queued) => queued.type === "init"));
-            waitForKeyframe = !output.keyframe;
-            if (waitForKeyframe) continue;
+        if (sourceBuffer.updating) return;
+        try {
+          const { buffered } = sourceBuffer;
+          if (buffered.length > 0) {
+            const end = buffered.end(buffered.length - 1);
+            const now = Date.now();
+            if (
+              video.readyState >= 2 &&
+              !video.seeking &&
+              end - video.currentTime > MAX_LATENCY_SEC &&
+              now - lastSeekAt >= MIN_SEEK_INTERVAL_MS
+            ) {
+              lastSeekAt = now;
+              video.currentTime = Math.max(buffered.start(buffered.length - 1), end - 0.1);
+            }
+            if (video.currentTime - buffered.start(0) > KEEP_BEHIND_SEC * 2) {
+              sourceBuffer.remove(buffered.start(0), video.currentTime - KEEP_BEHIND_SEC);
+              return;
+            }
           }
+          const next = queue.shift();
+          if (next !== undefined) sourceBuffer.appendBuffer(next.data);
+        } catch (cause) {
+          failStream(`appendBuffer failed: ${String(cause)}`);
         }
-        queue.push(output);
-      }
-      pump();
-    };
+      };
 
-    mediaSource.addEventListener("sourceopen", pump, { signal: abort.signal });
-    video.addEventListener("loadeddata", () => setState("streaming"), { signal: abort.signal });
-    video.addEventListener("canplay", () => void video.play().catch(() => undefined), {
-      signal: abort.signal,
-    });
-    video.addEventListener("error", failStream, { signal: abort.signal });
+      const enqueue = (outputs: ReadonlyArray<Fmp4Output>) => {
+        for (const output of outputs) {
+          if (output.type === "media") {
+            if (waitForKeyframe && !output.keyframe) continue;
+            waitForKeyframe = false;
+            if (queue.length >= MAX_QUEUED_SEGMENTS) {
+              queue.splice(0, queue.length, ...queue.filter((queued) => queued.type === "init"));
+              waitForKeyframe = !output.keyframe;
+              if (waitForKeyframe) continue;
+            }
+          }
+          queue.push(output);
+        }
+        pump();
+      };
 
-    void (async () => {
-      try {
-        const streamUrl = await resolveStreamUrl(abort.signal);
-        if (abort.signal.aborted) return;
-        openObservatoryCameraSocket({
-          url: streamUrl,
-          signal: abort.signal,
-          onEvent: (event) => {
-            if (event.type === "error") {
-              setState(event.code === "connection" ? "error" : "unsupported");
-              return;
-            }
-            if (event.type === "closed") {
-              if (!abort.signal.aborted && event.code !== 1000) setState("error");
-              return;
-            }
-            if (event.type === "ready") {
-              if (event.value.codec !== undefined && !event.value.codec.startsWith("avc1.")) {
-                setState("unsupported");
-                abort.abort();
+      mediaSource.addEventListener("sourceopen", pump, { signal: abort.signal });
+      video.addEventListener(
+        "loadeddata",
+        () => {
+          streaming = true;
+          clearTimeout(connectTimer);
+          setState("streaming");
+        },
+        { signal: abort.signal },
+      );
+      video.addEventListener("canplay", () => void video.play().catch(() => undefined), {
+        signal: abort.signal,
+      });
+      video.addEventListener("error", () => failStream("video element error"), { signal: abort.signal });
+
+      void (async () => {
+        try {
+          const streamUrl = await resolveStreamUrl(abort.signal);
+          if (abort.signal.aborted) return;
+          openObservatoryCameraSocket({
+            url: streamUrl,
+            signal: abort.signal,
+            onEvent: (event) => {
+              if (event.type === "error") {
+                console.warn("[pier-cam] socket error:", event.code);
+                clearTimeout(connectTimer);
+                setState(event.code === "connection" ? "error" : "unsupported");
+                return;
               }
-              return;
-            }
-            enqueue(muxer.push(event.value));
-          },
-        });
-      } catch {
-        if (!abort.signal.aborted) setState("error");
-      }
-    })();
+              if (event.type === "closed") {
+                if (!abort.signal.aborted) {
+                  failStream(`socket closed (code ${event.code})`);
+                }
+                return;
+              }
+              if (event.type === "ready") {
+                if (event.value.codec !== undefined && !event.value.codec.startsWith("avc1.")) {
+                  clearTimeout(connectTimer);
+                  setState("unsupported");
+                  abort.abort();
+                }
+                return;
+              }
+              enqueue(muxer.push(event.value));
+            },
+          });
+        } catch (cause) {
+          failStream(`resolveStreamUrl failed: ${String(cause)}`);
+        }
+      })();
+    });
 
     return () => {
+      cancelAnimationFrame(rafId);
+      if (connectTimer !== undefined) clearTimeout(connectTimer);
       abort.abort();
+      video.pause();
       video.removeAttribute("src");
-      video.load();
-      URL.revokeObjectURL(objectUrl);
+      if (objectUrl !== null) URL.revokeObjectURL(objectUrl);
     };
   }, [resolveStreamUrl, rigId, attempt]);
 

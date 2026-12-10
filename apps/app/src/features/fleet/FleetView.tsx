@@ -20,7 +20,6 @@ const FRAME_ASPECT = 16 / 10;
 
 function LastFrame({ rig }: { readonly rig: FleetRig }) {
   const last = rig.status?.recentImages?.at(-1);
-  const { image } = useFrameImage(rig.client, rig.rigId, last?.index);
   const activity = rigActivity(rig.status, rig.error);
   const { client, rigId } = rig;
   const resolveStreamUrl = React.useCallback(
@@ -29,6 +28,7 @@ function LastFrame({ rig }: { readonly rig: FleetRig }) {
   );
   // A rig that isn't imaging has nothing new to show, so look at the pier instead.
   const pierCam = !rig.error && rig.status?.pierCamera.state === "online" && !rig.status.sequence?.running;
+  const { image } = useFrameImage(rig.client, rig.rigId, pierCam ? undefined : last?.index);
 
   return (
     <View className="overflow-hidden bg-black" style={{ aspectRatio: FRAME_ASPECT }}>
