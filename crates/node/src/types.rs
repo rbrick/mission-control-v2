@@ -1074,6 +1074,8 @@ pub struct CameraServerConfig {
     pub gain: i64,
     #[serde(default = "default_camera_max_exposure_ms")]
     pub max_exposure_ms: u64,
+    #[serde(default = "default_true")]
+    pub auto_exposure: bool,
 }
 
 impl Default for CameraServerConfig {
@@ -1086,6 +1088,7 @@ impl Default for CameraServerConfig {
             auto_white_balance: true,
             gain: DEFAULT_CAMERA_GAIN,
             max_exposure_ms: DEFAULT_CAMERA_MAX_EXPOSURE_MS,
+            auto_exposure: true,
         }
     }
 }

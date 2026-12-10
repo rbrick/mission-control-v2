@@ -191,8 +191,10 @@ export const CameraServerConfig = Schema.Struct({
   autoWhiteBalance: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(true))),
   /** ZWO gain in the vendor's units. */
   gain: Schema.Int.pipe(Schema.withDecodingDefaultKey(Effect.succeed(100))),
-  /** The longest exposure auto-exposure may reach at night. */
+  /** The longest exposure auto-exposure may reach at night, or the fixed exposure when autoExposure is off. */
   maxExposureMs: Schema.Int.pipe(Schema.withDecodingDefaultKey(Effect.succeed(5000))),
+  /** When false, pins astrocam-rtsp to maxExposureMs instead of auto-exposing from 1 ms. */
+  autoExposure: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(true))),
 });
 export type CameraServerConfig = typeof CameraServerConfig.Type;
 
@@ -210,6 +212,7 @@ export const ObservatorySettings = Schema.Struct({
         autoWhiteBalance: true,
         gain: 100,
         maxExposureMs: 5000,
+        autoExposure: true,
       }),
     ),
   ),
@@ -232,6 +235,7 @@ export const DEFAULT_OBSERVATORY_SETTINGS: ObservatorySettings = {
     autoWhiteBalance: true,
     gain: 100,
     maxExposureMs: 5000,
+    autoExposure: true,
   },
   sequences: [],
   autoUpdate: true,

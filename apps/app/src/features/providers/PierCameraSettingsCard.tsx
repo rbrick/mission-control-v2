@@ -41,29 +41,41 @@ export function parseSetting(text: string, min: number, max: number): number | n
 function ExposureSettings({
   gain,
   maxExposureMs,
+  autoExposure,
   disabled,
   onSave,
 }: {
   readonly gain: number;
   readonly maxExposureMs: number;
+  readonly autoExposure: boolean;
   readonly disabled: boolean;
-  readonly onSave: (gain: number, maxExposureMs: number) => void;
+  readonly onSave: (gain: number, maxExposureMs: number, autoExposure: boolean) => void;
 }) {
   const [gainText, setGainText] = React.useState(String(gain));
   const [secondsText, setSecondsText] = React.useState(String(maxExposureMs / 1000));
+  const [autoExp, setAutoExp] = React.useState(autoExposure);
   const nextGain = parseSetting(gainText, 0, GAIN_MAX);
   const nextSeconds = parseSetting(secondsText, EXPOSURE_MIN_SEC, EXPOSURE_MAX_SEC);
   const valid = nextGain !== null && nextSeconds !== null;
-  const changed = valid && (Math.round(nextGain) !== gain || Math.round(nextSeconds * 1000) !== maxExposureMs);
+  const changed =
+    valid &&
+    (Math.round(nextGain) !== gain ||
+      Math.round(nextSeconds * 1000) !== maxExposureMs ||
+      autoExp !== autoExposure);
 
   return (
     <View className="gap-3 rounded-lg border border-border p-3">
       <View className="gap-0.5">
         <Text className="text-sm font-medium">Low light</Text>
         <Text className="text-xs text-muted-foreground">
-          Exposure adjusts itself. If the picture is grey static at night, raise the max exposure or the
-          gain. Longer exposures update more slowly; more gain is noisier.
+          {autoExp
+            ? "Auto-exposure adjusts up to the max below. If the picture stays grey static at night, turn off auto-exposure to lock the exposure time."
+            : "Fixed exposure and gain on every frame. Longer exposures update more slowly; more gain is noisier."}
         </Text>
+      </View>
+      <View className="flex-row items-center gap-2">
+        <Switch checked={autoExp} disabled={disabled} onCheckedChange={setAutoExp} />
+        <Text className="text-sm">Auto exposure</Text>
       </View>
       <View className="flex-row flex-wrap gap-3">
         <View className="min-w-32 flex-1 gap-1">
@@ -78,7 +90,7 @@ function ExposureSettings({
           <Text className="text-[11px] text-muted-foreground">{`0–${GAIN_MAX}, in the camera's units`}</Text>
         </View>
         <View className="min-w-32 flex-1 gap-1">
-          <Label>Max exposure (seconds)</Label>
+          <Label>{autoExp ? "Max exposure (seconds)" : "Exposure (seconds)"}</Label>
           <Input
             value={secondsText}
             onChangeText={setSecondsText}
@@ -93,7 +105,7 @@ function ExposureSettings({
         <Button
           size="sm"
           disabled={disabled || !changed}
-          onPress={() => valid && onSave(Math.round(nextGain), Math.round(nextSeconds * 1000))}
+          onPress={() => valid && onSave(Math.round(nextGain), Math.round(nextSeconds * 1000), autoExp)}
         >
           <Text>Save</Text>
         </Button>
@@ -179,8 +191,8 @@ export function PierCameraSettingsCard() {
   };
 
   // The server reads these when it starts, so a running one is restarted to apply them.
-  const saveExposure = async (gain: number, maxExposureMs: number) => {
-    await saveCameraServer({ gain, maxExposureMs });
+  const saveExposure = async (gain: number, maxExposureMs: number, autoExposure: boolean) => {
+    await saveCameraServer({ gain, maxExposureMs, autoExposure });
     if (server?.running) {
       await runAction("stop");
       await runAction("start");
@@ -267,11 +279,12 @@ export function PierCameraSettingsCard() {
         {cameraServer.camera === "zwo" ? (
           typeof cameraServer.gain === "number" && typeof cameraServer.maxExposureMs === "number" ? (
             <ExposureSettings
-              key={`${cameraServer.gain}-${cameraServer.maxExposureMs}`}
+              key={`${cameraServer.gain}-${cameraServer.maxExposureMs}-${cameraServer.autoExposure ?? true}`}
               gain={cameraServer.gain}
               maxExposureMs={cameraServer.maxExposureMs}
+              autoExposure={cameraServer.autoExposure ?? true}
               disabled={busy !== null}
-              onSave={(gain, maxExposureMs) => void saveExposure(gain, maxExposureMs)}
+              onSave={(gain, maxExposureMs, autoExposure) => void saveExposure(gain, maxExposureMs, autoExposure)}
             />
           ) : (
             <Alert variant="warning">
