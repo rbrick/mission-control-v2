@@ -391,6 +391,10 @@ fn window_chrome() -> tauri::plugin::TauriPlugin<tauri::Wry> {
                 "/maximize" if window.is_maximized().unwrap_or(false) => window.unmaximize(),
                 "/maximize" => window.maximize(),
                 "/close" => window.close(),
+                "/quit" => {
+                    webview.app_handle().exit(0);
+                    Ok(())
+                }
                 "/connection" => webview.navigate(launcher_url()),
                 "/reload" => webview.eval("location.reload()"),
                 "/updates/auto-on" | "/updates/auto-off" => {

@@ -122,6 +122,9 @@
     } else if (!event.shiftKey && key === "r") {
       event.preventDefault();
       action("reload");
+    } else if (!event.shiftKey && key === "q") {
+      event.preventDefault();
+      action("quit");
     }
   });
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", mount, { once: true });
