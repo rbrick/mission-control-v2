@@ -131,9 +131,11 @@ export function RigSessionFields({
   onChange,
   filters = [],
   ekos = false,
+  showHeader = true,
 }: {
   readonly draft: RigSessionDraft;
   readonly ekos?: boolean;
+  readonly showHeader?: boolean;
   readonly onChange: (next: RigSessionDraft) => void;
   /** The rig's filter names, when its wheel is connected. */
   readonly filters?: ReadonlyArray<string>;
@@ -145,15 +147,17 @@ export function RigSessionFields({
     onChange({ ...draft, [key]: value });
 
   return (
-    <View className="gap-3 border-t border-border pt-3">
-      <View className="gap-0.5">
-        <Text className="text-sm font-semibold">Session</Text>
-        <Text className="text-xs text-muted-foreground">
-          {ekos
-            ? "Cooling and dithering apply to the capture queue. Target waits, alignment, focus, and guiding apply in Scheduler mode. Set startup and shutdown procedures in Ekos."
-            : "Every sequence on this rig connects, waits until safe, positions the mount, opens the flat panel and cools before imaging, then closes up the same way. Steps for equipment NINA doesn't have are skipped."}
-        </Text>
-      </View>
+    <View className={showHeader ? "gap-3 border-t border-border pt-3" : "gap-3"}>
+      {showHeader ? (
+        <View className="gap-0.5">
+          <Text className="text-sm font-semibold">Session</Text>
+          <Text className="text-xs text-muted-foreground">
+            {ekos
+              ? "Cooling and dithering apply to the capture queue. Target waits, alignment, focus, and guiding apply in Scheduler mode. Set startup and shutdown procedures in Ekos."
+              : "Every sequence on this rig connects, waits until safe, positions the mount, opens the flat panel and cools before imaging, then closes up the same way. Steps for equipment NINA doesn't have are skipped."}
+          </Text>
+        </View>
+      ) : null}
       {ekos ? null : (
         <View className="flex-row flex-wrap gap-4">
           <PositionPicker

@@ -122,10 +122,14 @@ export function NodeProvider({ children }: { readonly children: React.ReactNode 
   // A slow rig can take longer to answer than the poll interval; polls wait their turn.
   const statusInFlight = React.useRef<string | null>(null);
   const lastStatusJson = React.useRef<string | null>(null);
+  const lastConfigJson = React.useRef<string | null>(null);
+  const lastLoadedSequence = React.useRef<string | undefined>(undefined);
   const lastNodesJson = React.useRef<string | null>(null);
 
   const resetRigState = () => {
     lastStatusJson.current = null;
+    lastConfigJson.current = null;
+    lastLoadedSequence.current = undefined;
     setStatus(null);
     setConfig(null);
     setStatusError(null);
@@ -213,7 +217,12 @@ export function NodeProvider({ children }: { readonly children: React.ReactNode 
     if (!client) return;
     try {
       const res = await client.getConfig();
-      if (clientRef.current === client) setConfig(res.observatory);
+      if (clientRef.current !== client) return;
+      const serialized = JSON.stringify(res.observatory);
+      if (serialized !== lastConfigJson.current) {
+        lastConfigJson.current = serialized;
+        setConfig(res.observatory);
+      }
     } catch {
       // Errors surfaced via status polling.
     }
@@ -232,6 +241,12 @@ export function NodeProvider({ children }: { readonly children: React.ReactNode 
         lastStatusJson.current = serialized;
         setStatus(next);
       }
+      const nextLoaded = next.sequence?.loadedName;
+      if (nextLoaded !== lastLoadedSequence.current) {
+        const hadPrev = lastLoadedSequence.current !== undefined;
+        lastLoadedSequence.current = nextLoaded;
+        if (hadPrev || nextLoaded) void refreshConfig();
+      }
       setStatusError((prev) => (prev === null ? prev : null));
     } catch (error) {
       if (rigKeyRef.current === rigKey) setStatusError(errorText(error));
@@ -239,7 +254,7 @@ export function NodeProvider({ children }: { readonly children: React.ReactNode 
       if (statusInFlight.current === rigKey) statusInFlight.current = null;
       if (rigKeyRef.current === rigKey && initialLoad) setStatusLoading(false);
     }
-  }, [client, activeRigId, rigKey]);
+  }, [client, activeRigId, rigKey, refreshConfig]);
 
   React.useEffect(() => {
     if (!client) {

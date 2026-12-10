@@ -113,6 +113,11 @@ export function TargetsAndSequencesView({
     void loadTargets();
   }, [loadTargets]);
 
+  // Pick up sequences created or edited by the assistant or another client.
+  React.useEffect(() => {
+    void refreshConfig();
+  }, [refreshConfig, activeRigId]);
+
   const online = status?.control.state === "online";
   const isEkos = status?.control.state === "online" && status.control.driver === "Ekos";
   const canSequence = Boolean(status?.capabilities?.sequencing);

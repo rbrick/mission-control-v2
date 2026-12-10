@@ -100,7 +100,7 @@ pub fn node_mcp_tools() -> Value {
         },
         {
             "name": "mc_observatory_sequence_read",
-            "description": "Read the currently loaded NINA sequencer tree or Ekos capture queue or scheduler jobs.",
+            "description": "Read the currently loaded NINA sequencer tree or Ekos capture queue/scheduler jobs, plus all saved sequences for the rig.",
             "inputSchema": { "type": "object", "properties": { "rig": rig_prop } }
         },
         {
@@ -134,7 +134,7 @@ pub fn node_mcp_tools() -> Value {
                     "ditherEvery": { "type": "integer", "minimum": 0, "description": "Only when the user asks; overrides the rig's interval. 0 turns dithering off." },
                     "minAltitudeDeg": { "type": "number", "minimum": 0, "maximum": 90, "description": "Only when the user asks; overrides the rig's minimum altitude." },
                     "name": { "type": "string", "description": "Saved name. Defaults to the target name." },
-                    "save": { "type": "boolean" },
+                    "save": { "type": "boolean", "description": "Save to the rig's Sequences list so it can be reused or referred to later (default true)." },
                     "rig": rig_prop
                 }
             }
@@ -466,14 +466,32 @@ async fn call_node_tool(
         }
         "mc_observatory_sequence_read" => {
             let target_rig = resolve_mcp_rig(rig, args.get("rig"), false).await?;
-            let seq = rig
-                .read_sequence(target_rig.as_deref())
-                .await
-                .map_err(|e| e.detail().to_string())?;
-            Ok(json!({ "sequence": seq }))
+            let cfg = rig.get_config().await?;
+            let saved_sequences: Vec<_> = cfg
+                .observatory
+                .sequences
+                .into_iter()
+                .filter(|s| {
+                    s.rig_id.is_none()
+                        || target_rig.is_none()
+                        || s.rig_id.as_deref() == target_rig.as_deref()
+                })
+                .collect();
+            match rig.read_sequence(target_rig.as_deref()).await {
+                Ok(seq) => Ok(json!({ "sequence": seq, "savedSequences": saved_sequences })),
+                Err(err) => Ok(json!({
+                    "sequence": Value::Null,
+                    "sequencerError": err.detail(),
+                    "savedSequences": saved_sequences,
+                })),
+            }
         }
         "mc_observatory_sequence_load" => {
-            let saved = args.get("saved").and_then(|v| v.as_str());
+            let saved = args
+                .get("saved")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             let target = args
                 .get("target")
                 .and_then(|v| v.as_str())
@@ -486,12 +504,46 @@ async fn call_node_tool(
             let (seq, save) = match (saved, target) {
                 (Some(name), _) => {
                     let cfg = rig.get_config().await?;
+                    let matching_rig = |s: &ObservatorySequence| {
+                        s.rig_id.is_none()
+                            || target_rig.is_none()
+                            || s.rig_id.as_deref() == target_rig.as_deref()
+                    };
                     let seq = cfg
                         .observatory
                         .sequences
-                        .into_iter()
-                        .find(|s| s.name == name)
-                        .ok_or_else(|| format!("No saved sequence is named \"{name}\"."))?;
+                        .iter()
+                        .find(|s| matching_rig(s) && s.name == name)
+                        .or_else(|| {
+                            cfg.observatory
+                                .sequences
+                                .iter()
+                                .find(|s| matching_rig(s) && s.name.eq_ignore_ascii_case(name))
+                        })
+                        .or_else(|| {
+                            cfg.observatory
+                                .sequences
+                                .iter()
+                                .find(|s| s.name.eq_ignore_ascii_case(name))
+                        })
+                        .cloned()
+                        .ok_or_else(|| {
+                            let names: Vec<&str> = cfg
+                                .observatory
+                                .sequences
+                                .iter()
+                                .filter(|s| matching_rig(s))
+                                .map(|s| s.name.as_str())
+                                .collect();
+                            if names.is_empty() {
+                                format!("No saved sequence is named \"{name}\". There are no saved sequences yet.")
+                            } else {
+                                format!(
+                                    "No saved sequence is named \"{name}\". Saved sequences: {}.",
+                                    names.join(", ")
+                                )
+                            }
+                        })?;
                     (seq, false)
                 }
                 (None, Some(target)) => {
@@ -504,7 +556,7 @@ async fn call_node_tool(
                 .load_sequence_object(seq, target_rig.as_deref(), save)
                 .await
                 .map_err(|e| e.detail().to_string())?;
-            Ok(json!({ "loaded": loaded.name, "sequence": loaded, "outline": outline }))
+            Ok(json!({ "loaded": loaded.name, "saved": save, "sequence": loaded, "outline": outline }))
         }
         "mc_observatory_sequence_run" => {
             let action = match args.get("action").and_then(|v| v.as_str()) {

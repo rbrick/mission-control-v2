@@ -16,12 +16,13 @@ import { GuideGraphCard } from "../observatory/GuideGraphCard";
 import { PierCameraCard } from "../observatory/PierCameraCard";
 import { ProvidersSettingsView } from "../providers/ProvidersSettingsView";
 import { DeleteTelescopeButton } from "../providers/DeleteTelescopeButton";
+import { RigSessionCard } from "../providers/RigSessionCard";
 import { TargetsAndSequencesView } from "../targets/TargetsAndSequencesView";
 import { EquipmentCard } from "./EquipmentCard";
 import { LiveFrameCard } from "./LiveFrameCard";
 import { RigSetupCard } from "./RigSetupCard";
 
-type RigTab = "live" | "plan" | "frames" | "settings";
+export type RigTab = "live" | "plan" | "frames" | "settings";
 const TABS: ReadonlyArray<{ id: RigTab; label: string }> = [
   { id: "live", label: "Live" },
   { id: "plan", label: "Plan" },
@@ -231,18 +232,24 @@ function ForgetRigPc({ onForgot }: { readonly onForgot: () => void }) {
 
 export function RigView({
   wide,
+  initialTab = "live",
   onBack,
   onAsk,
 }: {
   readonly wide: boolean;
+  readonly initialTab?: RigTab | undefined;
   readonly onBack: () => void;
   readonly onAsk: (prompt: string) => void;
 }) {
-  const { config, nodes, activeNodeId, activeRigId, status, statusError, statusLoading } = useNode();
-  const [tab, setTab] = React.useState<RigTab>("live");
+  const { client, config, nodes, activeNodeId, activeRigId, status, statusError, statusLoading, refreshConfig, refreshStatus } = useNode();
+  const [tab, setTab] = React.useState<RigTab>(initialTab);
+  React.useEffect(() => {
+    if (tab === "settings") void refreshConfig();
+  }, [tab, refreshConfig]);
   const node = nodes?.find((n) => n.id === activeNodeId);
   const summary = node?.rigs.find((r) => r.id === (activeRigId ?? status?.rigId));
   const rig = config?.rigs.find((item) => item.id === (activeRigId ?? status?.rigId));
+  const isEkos = status?.control.state === "online" && status.control.driver === "Ekos";
   const name = status?.rigName ?? summary?.name ?? "Rig";
   const activity = rigActivity(status, statusError);
   const subtitle = [
@@ -330,14 +337,26 @@ export function RigView({
         </View>
       ) : (
         <View className="gap-4">
+          {client && config && rig ? (
+            <RigSessionCard
+              client={client}
+              config={config}
+              rig={rig}
+              isEkos={isEkos}
+              filters={status?.filters}
+              onSaved={async () => {
+                await Promise.all([refreshConfig(), refreshStatus()]);
+              }}
+            />
+          ) : null}
+          <ProvidersSettingsView currentRigId={rig?.id} />
+          <ForgetRigPc onForgot={onBack} />
           {rig ? (
             <View className="gap-2 rounded-2xl border border-border bg-card p-4">
               <Text className="text-sm font-semibold">{rig.name}</Text>
               <DeleteTelescopeButton key={rig.id} rig={rig} onDeleted={onBack} />
             </View>
           ) : null}
-          <ForgetRigPc onForgot={onBack} />
-          <ProvidersSettingsView currentRigId={rig?.id} />
         </View>
       )}
     </View>

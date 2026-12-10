@@ -1,13 +1,17 @@
-import { LogOut, Moon, Sun } from "lucide-react-native";
+import type { ObservatoryStatus } from "@discovery/protocol/observatory";
+import type { ObservatorySettings } from "@discovery/protocol/settings";
+import { ArrowUpRight, LogOut, Moon, Sun } from "lucide-react-native";
 import * as React from "react";
 import { View } from "react-native";
 import { Uniwind, useUniwind } from "uniwind";
 
+import { Alert, AlertDescription } from "../../components/ui/alert";
 import { Button } from "../../components/ui/button";
 import { Text } from "../../components/ui/text";
 import { nodeLabel } from "../../lib/fleet";
 import { APP_VERSION, formatVersion, isOlder } from "../../lib/version";
 import { useNode } from "../../state/nodeContext";
+import { RigSessionCard } from "../providers/RigSessionCard";
 import { AgentProvidersCard } from "./AgentProvidersCard";
 
 function VersionRow({
@@ -82,8 +86,157 @@ function VersionsCard() {
   );
 }
 
-/** Settings for Discovery itself; each rig's own settings live on its page. */
-export function SettingsView() {
+interface RigChoice {
+  readonly key: string;
+  readonly nodeId: string;
+  readonly rigId: string;
+  readonly name: string;
+  readonly nodeUrl: string;
+  readonly reachable: boolean;
+}
+
+/** Configure session and imaging settings for any paired rig right from the Settings page. */
+function RigSettingsSection({
+  onOpenRigSettings,
+}: {
+  readonly onOpenRigSettings?: ((nodeId: string, rigId: string) => void) | undefined;
+}) {
+  const { server, nodes, activeNodeId, activeRigId, refreshConfig, refreshStatus } = useNode();
+  const choices = React.useMemo<ReadonlyArray<RigChoice>>(
+    () =>
+      (nodes ?? []).flatMap((node) =>
+        node.rigs.map((rig) => ({
+          key: `${node.id}/${rig.id}`,
+          nodeId: node.id,
+          rigId: rig.id,
+          name: rig.name,
+          nodeUrl: node.url,
+          reachable: node.reachable,
+        })),
+      ),
+    [nodes],
+  );
+
+  const defaultKey =
+    (activeNodeId && activeRigId && choices.find((c) => c.nodeId === activeNodeId && c.rigId === activeRigId)?.key) ||
+    choices[0]?.key;
+  const [selectedKey, setSelectedKey] = React.useState<string | undefined>(defaultKey);
+  React.useEffect(() => {
+    if (!selectedKey || !choices.some((c) => c.key === selectedKey)) {
+      setSelectedKey(defaultKey);
+    }
+  }, [choices, defaultKey, selectedKey]);
+
+  const selected = choices.find((c) => c.key === selectedKey) ?? choices[0];
+  const rigClient = React.useMemo(
+    () => (server && selected ? server.rig(selected.nodeId) : null),
+    [server, selected?.nodeId],
+  );
+
+  const [rigConfig, setRigConfig] = React.useState<ObservatorySettings | null>(null);
+  const [rigStatus, setRigStatus] = React.useState<ObservatoryStatus | null>(null);
+  const [loading, setLoading] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+
+  const loadSelected = React.useCallback(async () => {
+    if (!rigClient || !selected) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const [cfgRes, stRes] = await Promise.all([
+        rigClient.getConfig(),
+        rigClient.status(selected.rigId).catch(() => null),
+      ]);
+      setRigConfig(cfgRes.observatory);
+      setRigStatus(stRes);
+    } catch (cause) {
+      setRigConfig(null);
+      setRigStatus(null);
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setLoading(false);
+    }
+  }, [rigClient, selected?.nodeId, selected?.rigId]);
+
+  React.useEffect(() => {
+    setRigConfig(null);
+    setRigStatus(null);
+    void loadSelected();
+  }, [loadSelected]);
+
+  if (!server || choices.length === 0) return null;
+
+  const rig = rigConfig?.rigs.find((r) => r.id === selected?.rigId);
+  const isEkos = rigStatus?.control.state === "online" && rigStatus.control.driver === "Ekos";
+
+  return (
+    <View className="gap-3">
+      <View className="flex-row flex-wrap items-center justify-between gap-2">
+        <View>
+          <Text className="text-base font-semibold">Rig Configuration</Text>
+          <Text className="text-xs text-muted-foreground">
+            Startup, cooling, dithering, guiding, teardown, and filter settings stored per rig.
+          </Text>
+        </View>
+        {choices.length > 1 ? (
+          <View className="flex-row flex-wrap gap-1.5">
+            {choices.map((choice) => (
+              <Button
+                key={choice.key}
+                size="sm"
+                variant={choice.key === selected?.key ? "default" : "outline"}
+                onPress={() => setSelectedKey(choice.key)}
+              >
+                <Text>{choice.name}</Text>
+              </Button>
+            ))}
+          </View>
+        ) : null}
+      </View>
+
+      {error ? (
+        <Alert variant="destructive">
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      ) : loading && !rig ? (
+        <Text className="text-xs text-muted-foreground">Loading {selected?.name} settings…</Text>
+      ) : rigClient && rigConfig && rig && selected ? (
+        <RigSessionCard
+          client={rigClient}
+          config={rigConfig}
+          rig={rig}
+          isEkos={isEkos}
+          filters={rigStatus?.filters}
+          onSaved={async () => {
+            await loadSelected();
+            if (selected.nodeId === activeNodeId) {
+              await Promise.all([refreshConfig(), refreshStatus()]);
+            }
+          }}
+          headerRight={
+            onOpenRigSettings ? (
+              <Button
+                variant="outline"
+                size="sm"
+                onPress={() => onOpenRigSettings(selected.nodeId, selected.rigId)}
+              >
+                <Text>Providers &amp; camera</Text>
+                <ArrowUpRight size={13} color="#a1a1aa" />
+              </Button>
+            ) : undefined
+          }
+        />
+      ) : null}
+    </View>
+  );
+}
+
+/** Settings for Discovery and every paired rig. */
+export function SettingsView({
+  onOpenRigSettings,
+}: {
+  readonly onOpenRigSettings?: ((nodeId: string, rigId: string) => void) | undefined;
+} = {}) {
   const { connection, disconnect } = useNode();
   const { theme } = useUniwind();
   const dark = theme === "dark";
@@ -91,6 +244,8 @@ export function SettingsView() {
   return (
     <View className="gap-5">
       <Text className="text-2xl font-bold tracking-tight">Settings</Text>
+
+      <RigSettingsSection onOpenRigSettings={onOpenRigSettings} />
 
       <View className="gap-3 rounded-2xl border border-border bg-card p-4">
         <View className="flex-row items-center justify-between gap-3">

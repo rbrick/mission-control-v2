@@ -82,7 +82,7 @@ export function AssistantPanel({
   readonly variant?: "panel" | "page";
   readonly emptyState?: React.ReactNode;
 }) {
-  const { server } = useNode();
+  const { server, refreshConfig, refreshStatus } = useNode();
   const [providers, setProviders] = React.useState<ReadonlyArray<AgentProviderStatus> | null>(null);
   const [providerId, setProviderId] = React.useState<AgentProviderKind>();
   const [models, setModels] = React.useState<Partial<Record<AgentProviderKind, string>>>({});
@@ -207,6 +207,10 @@ export function AssistantPanel({
       if (controller.signal.aborted && !finished) {
         setInput(prompt);
         setMessages((prev) => prev.slice(0, -1));
+      }
+      if (steps.length > 0) {
+        void refreshConfig();
+        void refreshStatus();
       }
       abort.current = null;
       setLive(null);

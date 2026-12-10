@@ -11,7 +11,7 @@ import { AssistantPanel, type AssistantRequest } from "./features/assistant/Assi
 import { ConnectCard } from "./features/connection/ConnectCard";
 import { FleetView } from "./features/fleet/FleetView";
 import { HalView, type HalChat } from "./features/hal/HalView";
-import { RigView } from "./features/rig/RigView";
+import { RigView, type RigTab } from "./features/rig/RigView";
 import { SettingsView } from "./features/settings/SettingsView";
 import { nodeLabel } from "./lib/fleet";
 import { rigActivity } from "./lib/rigStatus";
@@ -138,6 +138,10 @@ function DiscoveryShell() {
   const { width, height } = useWindowDimensions();
   const wide = width >= 960;
   const [page, setPage] = React.useState<Page>("fleet");
+  const [rigInitialTab, setRigInitialTab] = React.useState<{ readonly tab: RigTab; readonly nonce: number }>({
+    tab: "live",
+    nonce: 0,
+  });
   const rigs = useFleetStatus(page === "fleet" || page === "hal");
   const [assistantOpen, setAssistantOpen] = React.useState(false);
   const [request, setRequest] = React.useState<AssistantRequest>();
@@ -183,6 +187,13 @@ function DiscoveryShell() {
   };
   const openRig = (rig: FleetRig) => {
     selectRig(rig.nodeId, rig.rigId, rig.status);
+    setRigInitialTab((prev) => ({ tab: "live", nonce: prev.nonce + 1 }));
+    setPage("rig");
+  };
+  const openRigSettings = (nodeId: string, rigId: string) => {
+    const match = rigs.find((r) => r.nodeId === nodeId && r.rigId === rigId);
+    selectRig(nodeId, rigId, match?.status);
+    setRigInitialTab((prev) => ({ tab: "settings", nonce: prev.nonce + 1 }));
     setPage("rig");
   };
 
@@ -192,9 +203,15 @@ function DiscoveryShell() {
   const pageContent = (
     <View className={cn("mx-auto w-full max-w-6xl", wide ? "px-10 py-8" : "p-4")}>
       {page === "settings" ? (
-        <SettingsView />
+        <SettingsView onOpenRigSettings={openRigSettings} />
       ) : onRig ? (
-        <RigView key={activeRigKey} wide={mainWidth >= 900} onBack={() => setPage("fleet")} onAsk={(t) => ask(t, false)} />
+        <RigView
+          key={`${activeRigKey ?? ""}-${rigInitialTab.nonce}`}
+          wide={mainWidth >= 900}
+          initialTab={rigInitialTab.tab}
+          onBack={() => setPage("fleet")}
+          onAsk={(t) => ask(t, false)}
+        />
       ) : (
         <FleetView rigs={rigs} onOpenRig={openRig} onAsk={(t) => ask(t)} />
       )}
