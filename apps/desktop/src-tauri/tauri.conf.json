@@ -38,7 +38,8 @@
       "icons/icon.ico"
     ],
     "linux": {
-      "deb": { "depends": [] }
+      "deb": { "depends": [] },
+      "appimage": { "bundleMediaFramework": true }
     }
   }
 }
