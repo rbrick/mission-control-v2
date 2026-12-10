@@ -509,6 +509,10 @@ impl CameraManager {
             args.push("false".to_string());
         }
         if settings.camera_server.camera == CameraServerMode::Zwo {
+            args.push("--gain".to_string());
+            args.push(settings.camera_server.gain.to_string());
+            args.push("--max-exposure-ms".to_string());
+            args.push(settings.camera_server.max_exposure_ms.to_string());
             if let Some(sdk) = self.resolve_astrocam_sdk(&settings.camera_server.sdk_path).await {
                 if !is_safe_local_executable_path(&sdk) {
                     return ObservatoryCameraServerStatus {

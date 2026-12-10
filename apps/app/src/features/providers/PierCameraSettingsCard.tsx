@@ -20,6 +20,102 @@ import { useNode } from "../../state/nodeContext";
 
 const errorText = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
 
+const GAIN_MAX = 1000;
+const EXPOSURE_MIN_SEC = 0.1;
+const EXPOSURE_MAX_SEC = 60;
+const PRESETS = [
+  { label: "Default", gain: 100, seconds: 5 },
+  { label: "Dark dome", gain: 300, seconds: 20 },
+] as const;
+
+/** Parses a typed number, or null when it isn't one in range. */
+export function parseSetting(text: string, min: number, max: number): number | null {
+  const value = Number(text.trim());
+  return text.trim() !== "" && Number.isFinite(value) && value >= min && value <= max ? value : null;
+}
+
+/**
+ * Gain and the longest exposure the camera may use. Exposure adjusts itself, so these only
+ * matter in the dark: a longer max exposure or more gain turns night-time static into a picture.
+ */
+function ExposureSettings({
+  gain,
+  maxExposureMs,
+  disabled,
+  onSave,
+}: {
+  readonly gain: number;
+  readonly maxExposureMs: number;
+  readonly disabled: boolean;
+  readonly onSave: (gain: number, maxExposureMs: number) => void;
+}) {
+  const [gainText, setGainText] = React.useState(String(gain));
+  const [secondsText, setSecondsText] = React.useState(String(maxExposureMs / 1000));
+  const nextGain = parseSetting(gainText, 0, GAIN_MAX);
+  const nextSeconds = parseSetting(secondsText, EXPOSURE_MIN_SEC, EXPOSURE_MAX_SEC);
+  const valid = nextGain !== null && nextSeconds !== null;
+  const changed = valid && (Math.round(nextGain) !== gain || Math.round(nextSeconds * 1000) !== maxExposureMs);
+
+  return (
+    <View className="gap-3 rounded-lg border border-border p-3">
+      <View className="gap-0.5">
+        <Text className="text-sm font-medium">Low light</Text>
+        <Text className="text-xs text-muted-foreground">
+          Exposure adjusts itself. If the picture is grey static at night, raise the max exposure or the
+          gain. Longer exposures update more slowly; more gain is noisier.
+        </Text>
+      </View>
+      <View className="flex-row flex-wrap gap-3">
+        <View className="min-w-32 flex-1 gap-1">
+          <Label>Gain</Label>
+          <Input
+            value={gainText}
+            onChangeText={setGainText}
+            keyboardType="number-pad"
+            accessibilityLabel="Pier camera gain"
+            className={nextGain === null ? "border-destructive" : undefined}
+          />
+          <Text className="text-[11px] text-muted-foreground">{`0–${GAIN_MAX}, in the camera's units`}</Text>
+        </View>
+        <View className="min-w-32 flex-1 gap-1">
+          <Label>Max exposure (seconds)</Label>
+          <Input
+            value={secondsText}
+            onChangeText={setSecondsText}
+            keyboardType="decimal-pad"
+            accessibilityLabel="Pier camera max exposure in seconds"
+            className={nextSeconds === null ? "border-destructive" : undefined}
+          />
+          <Text className="text-[11px] text-muted-foreground">{`${EXPOSURE_MIN_SEC}–${EXPOSURE_MAX_SEC} s`}</Text>
+        </View>
+      </View>
+      <View className="flex-row flex-wrap items-center gap-2">
+        <Button
+          size="sm"
+          disabled={disabled || !changed}
+          onPress={() => valid && onSave(Math.round(nextGain), Math.round(nextSeconds * 1000))}
+        >
+          <Text>Save</Text>
+        </Button>
+        {PRESETS.map((preset) => (
+          <Button
+            key={preset.label}
+            variant="ghost"
+            size="sm"
+            disabled={disabled}
+            onPress={() => {
+              setGainText(String(preset.gain));
+              setSecondsText(String(preset.seconds));
+            }}
+          >
+            <Text>{`${preset.label} · ${preset.gain} / ${preset.seconds} s`}</Text>
+          </Button>
+        ))}
+      </View>
+    </View>
+  );
+}
+
 /**
  * Sets up the pier camera: pick a USB or ZWO camera for the node's bundled RTSP server, or point
  * at an existing RTSP stream.
@@ -79,6 +175,15 @@ export function PierCameraSettingsCard() {
       setMessage({ ok: false, text: errorText(cause) });
     } finally {
       setBusy(null);
+    }
+  };
+
+  // The server reads these when it starts, so a running one is restarted to apply them.
+  const saveExposure = async (gain: number, maxExposureMs: number) => {
+    await saveCameraServer({ gain, maxExposureMs });
+    if (server?.running) {
+      await runAction("stop");
+      await runAction("start");
     }
   };
 
@@ -158,6 +263,16 @@ export function PierCameraSettingsCard() {
             </Text>
           ) : null}
         </View>
+
+        {cameraServer.camera === "zwo" ? (
+          <ExposureSettings
+            key={`${cameraServer.gain}-${cameraServer.maxExposureMs}`}
+            gain={cameraServer.gain}
+            maxExposureMs={cameraServer.maxExposureMs}
+            disabled={busy !== null}
+            onSave={(gain, maxExposureMs) => void saveExposure(gain, maxExposureMs)}
+          />
+        ) : null}
 
         <View className="flex-row flex-wrap gap-2">
           {server?.running ? (

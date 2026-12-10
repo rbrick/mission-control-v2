@@ -189,6 +189,10 @@ export const CameraServerConfig = Schema.Struct({
   sdkPath: TrimmedString.pipe(Schema.withDecodingDefaultKey(Effect.succeed(""))),
   deviceId: TrimmedString.pipe(Schema.withDecodingDefaultKey(Effect.succeed(""))),
   autoWhiteBalance: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(true))),
+  /** ZWO gain in the vendor's units. */
+  gain: Schema.Int.pipe(Schema.withDecodingDefaultKey(Effect.succeed(100))),
+  /** The longest exposure auto-exposure may reach at night. */
+  maxExposureMs: Schema.Int.pipe(Schema.withDecodingDefaultKey(Effect.succeed(5000))),
 });
 export type CameraServerConfig = typeof CameraServerConfig.Type;
 
@@ -204,6 +208,8 @@ export const ObservatorySettings = Schema.Struct({
         sdkPath: "",
         deviceId: "",
         autoWhiteBalance: true,
+        gain: 100,
+        maxExposureMs: 5000,
       }),
     ),
   ),
@@ -222,6 +228,8 @@ export const DEFAULT_OBSERVATORY_SETTINGS: ObservatorySettings = {
     sdkPath: "",
     deviceId: "",
     autoWhiteBalance: true,
+    gain: 100,
+    maxExposureMs: 5000,
   },
   sequences: [],
 };

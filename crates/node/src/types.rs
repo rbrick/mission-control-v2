@@ -29,6 +29,22 @@ fn default_astrocam_exe() -> String {
     "astrocam-rtsp".to_string()
 }
 
+/// astrocam-rtsp's own defaults; the pier camera's gain in the vendor's units.
+pub const DEFAULT_CAMERA_GAIN: i64 = 100;
+pub const MAX_CAMERA_GAIN: i64 = 1000;
+/// The longest exposure auto-exposure may reach at night, in milliseconds.
+pub const DEFAULT_CAMERA_MAX_EXPOSURE_MS: u64 = 5_000;
+pub const MIN_CAMERA_MAX_EXPOSURE_MS: u64 = 100;
+pub const MAX_CAMERA_MAX_EXPOSURE_MS: u64 = 60_000;
+
+fn default_camera_gain() -> i64 {
+    DEFAULT_CAMERA_GAIN
+}
+
+fn default_camera_max_exposure_ms() -> u64 {
+    DEFAULT_CAMERA_MAX_EXPOSURE_MS
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ObservatoryProviderKind {
@@ -1054,6 +1070,10 @@ pub struct CameraServerConfig {
     pub device_id: String,
     #[serde(default = "default_true")]
     pub auto_white_balance: bool,
+    #[serde(default = "default_camera_gain")]
+    pub gain: i64,
+    #[serde(default = "default_camera_max_exposure_ms")]
+    pub max_exposure_ms: u64,
 }
 
 impl Default for CameraServerConfig {
@@ -1064,6 +1084,8 @@ impl Default for CameraServerConfig {
             sdk_path: String::new(),
             device_id: String::new(),
             auto_white_balance: true,
+            gain: DEFAULT_CAMERA_GAIN,
+            max_exposure_ms: DEFAULT_CAMERA_MAX_EXPOSURE_MS,
         }
     }
 }
@@ -1099,6 +1121,11 @@ impl ObservatorySettings {
         self.camera_server.executable_path = self.camera_server.executable_path.trim().to_string();
         self.camera_server.sdk_path = self.camera_server.sdk_path.trim().to_string();
         self.camera_server.device_id = self.camera_server.device_id.trim().to_string();
+        self.camera_server.gain = self.camera_server.gain.clamp(0, MAX_CAMERA_GAIN);
+        self.camera_server.max_exposure_ms = self
+            .camera_server
+            .max_exposure_ms
+            .clamp(MIN_CAMERA_MAX_EXPOSURE_MS, MAX_CAMERA_MAX_EXPOSURE_MS);
         for seq in &self.sequences {
             seq.validate()?;
         }
@@ -1363,6 +1390,22 @@ pub struct NodeHealthResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn camera_exposure_defaults_and_limits() {
+        let old: ObservatorySettings =
+            serde_json::from_value(serde_json::json!({ "cameraServer": { "camera": "zwo" } })).unwrap();
+        assert_eq!(old.camera_server.gain, DEFAULT_CAMERA_GAIN);
+        assert_eq!(old.camera_server.max_exposure_ms, DEFAULT_CAMERA_MAX_EXPOSURE_MS);
+
+        let mut wild: ObservatorySettings = serde_json::from_value(serde_json::json!({
+            "cameraServer": { "gain": 5000, "maxExposureMs": 1 }
+        }))
+        .unwrap();
+        wild.normalize_and_validate().unwrap();
+        assert_eq!(wild.camera_server.gain, MAX_CAMERA_GAIN);
+        assert_eq!(wild.camera_server.max_exposure_ms, MIN_CAMERA_MAX_EXPOSURE_MS);
+    }
 
     #[test]
     fn round_trips_equipment_commands_and_rigs() {
