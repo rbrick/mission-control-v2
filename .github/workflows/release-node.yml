@@ -98,25 +98,21 @@ jobs:
           - os: windows-latest
             slug: windows-x64
             target: x86_64-pc-windows-msvc
-            cross_arm64: false
             build_desktop: true
             bundles: nsis
           - os: ubuntu-22.04
             slug: linux-x64
             target: x86_64-unknown-linux-gnu
-            cross_arm64: false
             build_desktop: true
             bundles: appimage
-          - os: ubuntu-latest
+          - os: ubuntu-24.04-arm
             slug: linux-arm64
             target: aarch64-unknown-linux-gnu
-            cross_arm64: true
             build_desktop: false
             bundles: ""
           - os: macos-latest
             slug: macos-arm64
             target: aarch64-apple-darwin
-            cross_arm64: false
             build_desktop: true
             bundles: app,dmg
     runs-on: ${{ matrix.os }}
@@ -164,31 +160,15 @@ jobs:
           RELEASE_VERSION: ${{ needs.prepare-and-web.outputs.version }}
         run: node scripts/stamp-version.mjs "$RELEASE_VERSION"
 
-      - name: Install Linux ARM64 cross-linker
-        if: matrix.cross_arm64
-        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
-
       - name: Build rig node and server (${{ matrix.slug }})
         shell: bash
-        env:
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: ${{ matrix.cross_arm64 && 'aarch64-linux-gnu-gcc' || '' }}
-          CC_aarch64_unknown_linux_gnu: ${{ matrix.cross_arm64 && 'aarch64-linux-gnu-gcc' || '' }}
-        run: |
-          if [ "${{ matrix.cross_arm64 }}" = "true" ]; then
-            cargo build --release -p discovery-node -p discovery-server --target "${{ matrix.target }}"
-          else
-            cargo build --release -p discovery-node -p discovery-server
-          fi
+        run: cargo build --release -p discovery-node -p discovery-server
 
       - name: Package rig node and server (${{ matrix.slug }})
         shell: bash
         run: |
-          TARGET_FLAG=""
-          if [ "${{ matrix.cross_arm64 }}" = "true" ]; then
-            TARGET_FLAG="--target ${{ matrix.target }}"
-          fi
-          node scripts/package-node.mjs --package node --skip-build $TARGET_FLAG --name-suffix ${{ matrix.slug }}
-          node scripts/package-node.mjs --package server --skip-web --skip-build $TARGET_FLAG --name-suffix ${{ matrix.slug }}
+          node scripts/package-node.mjs --package node --skip-build --name-suffix ${{ matrix.slug }}
+          node scripts/package-node.mjs --package server --skip-web --skip-build --name-suffix ${{ matrix.slug }}
 
       - name: Build Windows MSI
         if: matrix.slug == 'windows-x64'
