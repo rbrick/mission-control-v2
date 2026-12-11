@@ -9,7 +9,7 @@ use serde::Serialize;
 use crate::planning::CameraSensor;
 use crate::session::SessionOutline;
 use crate::types::{
-    DeviceState, FlatPanelStatus, FocuserStatus, ObservatoryCapabilities,
+    DeviceState, FlatPanelStatus, FocuserStatus, ObservatoryCapabilities, RotatorStatus,
     ObservatoryEquipmentCommand, ObservatoryGuiding, ObservatorySequence, Optics, RigSessionConfig,
     Site, Target,
 };
@@ -34,6 +34,8 @@ pub struct DriverMountStatus {
     pub parked: bool,
     pub tracking: bool,
     pub slewing: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at_home: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -49,6 +51,8 @@ pub struct DriverCameraStatus {
     pub cooler_on: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub can_set_temperature: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cooler_power_pct: Option<f64>,
     /// Mono or color, when the camera says.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sensor: Option<CameraSensor>,
@@ -95,6 +99,10 @@ pub struct DriverStatus {
     pub flat_panel: Option<FlatPanelStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub focuser: Option<FocuserStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filter_moving: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rotator: Option<RotatorStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub safe: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]

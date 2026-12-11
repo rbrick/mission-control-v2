@@ -222,6 +222,8 @@ pub struct MountTelemetry {
     pub parked: bool,
     pub tracking: bool,
     pub slewing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_home: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -235,6 +237,8 @@ pub struct CameraTelemetry {
     pub cooler_on: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub can_set_temperature: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cooler_power_pct: Option<f64>,
     pub exposing: bool,
 }
 
@@ -243,6 +247,8 @@ pub struct CameraTelemetry {
 pub enum FlatCoverState {
     Open,
     Closed,
+    Moving,
+    Error,
     Unknown,
 }
 
@@ -262,6 +268,24 @@ pub struct FlatPanelStatus {
 #[serde(rename_all = "camelCase")]
 pub struct FocuserStatus {
     pub position: i64,
+    pub moving: bool,
+    /// Suggested fine and coarse steps, from the rig's settings or the NINA profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_sizes: Option<FocuserStepSizes>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FocuserStepSizes {
+    pub fine: i64,
+    pub coarse: i64,
+}
+
+/// Mechanical angle is what the rotator reports by itself; a sky angle needs a plate solve.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RotatorStatus {
+    pub mechanical_position_deg: f64,
     pub moving: bool,
 }
 
@@ -345,6 +369,10 @@ pub struct ObservatoryStatus {
     pub flat_panel: Option<FlatPanelStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub focuser: Option<FocuserStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter_moving: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotator: Option<RotatorStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub safe: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -473,6 +501,8 @@ pub enum CameraManualCommand {
         temperature_c: f64,
     },
     Warm,
+    /// Turns the cooler off now instead of warming gradually.
+    CoolerOff,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -506,6 +536,16 @@ pub enum GuiderManualCommand {
     Start {
         #[serde(skip_serializing_if = "Option::is_none")]
         calibrate: Option<bool>,
+    },
+    Stop,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase")]
+pub enum RotatorManualCommand {
+    Move {
+        #[serde(rename = "mechanicalDeg")]
+        mechanical_deg: f64,
     },
     Stop,
 }
@@ -549,6 +589,10 @@ pub enum ObservatoryEquipmentCommand {
     Guider {
         #[serde(flatten)]
         command: GuiderManualCommand,
+    },
+    Rotator {
+        #[serde(flatten)]
+        command: RotatorManualCommand,
     },
     Dome {
         action: DomeManualAction,
@@ -596,6 +640,13 @@ impl ObservatoryEquipmentCommand {
             } => {
                 if *position < 0 {
                     return Err("Focuser position must be >= 0.".to_string());
+                }
+            }
+            Self::Rotator {
+                command: RotatorManualCommand::Move { mechanical_deg },
+            } => {
+                if !mechanical_deg.is_finite() || !(0.0..=360.0).contains(mechanical_deg) {
+                    return Err("Rotator mechanicalDeg must be between 0 and 360.".to_string());
                 }
             }
             _ => {}

@@ -1026,6 +1026,7 @@ impl ObservatoryDriver for IndiDriver {
                 parked: Self::get_switch(&reg, mount_dev, "TELESCOPE_PARK", "PARK"),
                 tracking: Self::get_switch(&reg, mount_dev, "TELESCOPE_TRACK_STATE", "TRACK_ON"),
                 slewing: eq_vec.is_some_and(|v| v.state == IndiPropertyState::Busy),
+                at_home: None,
             },
             camera: DriverCameraStatus {
                 connected: cam_conn,
@@ -1036,6 +1037,7 @@ impl ObservatoryDriver for IndiDriver {
                 can_set_temperature: Some(
                     cam_dev.is_some_and(|d| reg.get(d).and_then(|m| m.get("CCD_TEMPERATURE")).is_some()),
                 ),
+                cooler_power_pct: None,
                 sensor: None,
                 exposing: exp_vec.is_some_and(|v| v.state == IndiPropertyState::Busy),
             },
@@ -1043,7 +1045,11 @@ impl ObservatoryDriver for IndiDriver {
             current_filter,
             flat_panel: if flat_conn && (cap_vec.is_some() || flat_light_vec.is_some()) {
                 Some(FlatPanelStatus {
-                    cover_state: if Self::get_switch(&reg, flat_dev, "CAP_PARK", "UNPARK") {
+                    cover_state: if cap_vec.is_some_and(|v| v.state == IndiPropertyState::Busy) {
+                        FlatCoverState::Moving
+                    } else if cap_vec.is_some_and(|v| v.state == IndiPropertyState::Alert) {
+                        FlatCoverState::Error
+                    } else if Self::get_switch(&reg, flat_dev, "CAP_PARK", "UNPARK") {
                         FlatCoverState::Open
                     } else if Self::get_switch(&reg, flat_dev, "CAP_PARK", "PARK") {
                         FlatCoverState::Closed
@@ -1064,10 +1070,13 @@ impl ObservatoryDriver for IndiDriver {
                 foc_pos.map(|fp| FocuserStatus {
                     position: fp.value.round() as i64,
                     moving: foc_vec.is_some_and(|v| v.state == IndiPropertyState::Busy),
+                    step_sizes: None,
                 })
             } else {
                 None
             },
+            filter_moving: None,
+            rotator: None,
             safe,
             sequence: None,
             recent_images: Vec::new(),
@@ -1267,7 +1276,7 @@ impl ObservatoryDriver for IndiDriver {
                         .await?;
                         Ok(format!("Cooling camera to {temperature_c}°C."))
                     }
-                    CameraManualCommand::Warm => {
+                    CameraManualCommand::Warm | CameraManualCommand::CoolerOff => {
                         self.require_vector(&device, "CCD_COOLER", "warm camera").await?;
                         self.send_xml(
                             "warm camera",
@@ -1427,6 +1436,10 @@ impl ObservatoryDriver for IndiDriver {
                     }
                 }
             }
+            ObservatoryEquipmentCommand::Rotator { .. } => Err(DriverError::refused(
+                "rotate",
+                "Rotator control is only available through NINA for now.",
+            )),
             ObservatoryEquipmentCommand::Dome { action } => {
                 let device = self.require_mapped_device(DeviceKind::Dome, "dome").await?;
                 match action {

@@ -107,6 +107,7 @@ export const ObservatoryStatus = Schema.Struct({
       parked: Schema.Boolean,
       tracking: Schema.Boolean,
       slewing: Schema.Boolean,
+      atHome: Schema.optionalKey(Schema.Boolean),
     }),
   ),
   camera: Schema.optionalKey(
@@ -115,6 +116,7 @@ export const ObservatoryStatus = Schema.Struct({
       targetTemperatureC: Schema.optionalKey(Schema.Number),
       coolerOn: Schema.optionalKey(Schema.Boolean),
       canSetTemperature: Schema.optionalKey(Schema.Boolean),
+      coolerPowerPct: Schema.optionalKey(Schema.Number),
       exposing: Schema.Boolean,
     }),
   ),
@@ -122,7 +124,7 @@ export const ObservatoryStatus = Schema.Struct({
   currentFilter: Schema.optionalKey(Schema.String),
   flatPanel: Schema.optionalKey(
     Schema.Struct({
-      coverState: Schema.Literals(["open", "closed", "unknown"]),
+      coverState: Schema.Literals(["open", "closed", "moving", "error", "unknown"]),
       lightOn: Schema.Boolean,
       brightness: Schema.Number,
       minBrightness: Schema.Number,
@@ -134,6 +136,15 @@ export const ObservatoryStatus = Schema.Struct({
   focuser: Schema.optionalKey(
     Schema.Struct({
       position: Schema.Int,
+      moving: Schema.Boolean,
+      stepSizes: Schema.optionalKey(Schema.Struct({ fine: Schema.Int, coarse: Schema.Int })),
+    }),
+  ),
+  filterMoving: Schema.optionalKey(Schema.Boolean),
+  /** Mechanical angle: what the rotator reports without a plate solve. */
+  rotator: Schema.optionalKey(
+    Schema.Struct({
+      mechanicalPositionDeg: Schema.Number,
       moving: Schema.Boolean,
     }),
   ),
@@ -252,6 +263,7 @@ export const ObservatoryEquipmentCommand = Schema.Union([
     temperatureC: Schema.Number.check(Schema.isBetween({ minimum: -50, maximum: 30 })),
   }),
   Schema.Struct({ target: Schema.Literal("camera"), action: Schema.Literal("warm") }),
+  Schema.Struct({ target: Schema.Literal("camera"), action: Schema.Literal("coolerOff") }),
   Schema.Struct({
     target: Schema.Literal("filterWheel"),
     action: Schema.Literal("select"),
@@ -281,6 +293,12 @@ export const ObservatoryEquipmentCommand = Schema.Union([
     calibrate: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.Struct({ target: Schema.Literal("guider"), action: Schema.Literal("stop") }),
+  Schema.Struct({
+    target: Schema.Literal("rotator"),
+    action: Schema.Literal("move"),
+    mechanicalDeg: Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 360 })),
+  }),
+  Schema.Struct({ target: Schema.Literal("rotator"), action: Schema.Literal("stop") }),
   Schema.Struct({
     target: Schema.Literal("dome"),
     action: Schema.Literals(["open", "close", "park", "home", "stop"]),

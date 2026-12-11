@@ -558,6 +558,8 @@ impl ObservatoryDriver for AscomDriver {
                 cover_state: match cover_num {
                     Some(3) => FlatCoverState::Open,
                     Some(1) => FlatCoverState::Closed,
+                    Some(2) => FlatCoverState::Moving,
+                    Some(5) => FlatCoverState::Error,
                     _ => FlatCoverState::Unknown,
                 },
                 light_on: matches!(calib_num, Some(2) | Some(3)),
@@ -574,6 +576,7 @@ impl ObservatoryDriver for AscomDriver {
                 Self::finite_num(pos.as_ref()).map(|p| FocuserStatus {
                     position: p.round() as i64,
                     moving: moving.as_ref().and_then(|v| v.as_bool()) == Some(true),
+                    step_sizes: None,
                 })
             });
 
@@ -604,6 +607,7 @@ impl ObservatoryDriver for AscomDriver {
                 parked,
                 tracking,
                 slewing,
+                at_home: None,
             },
             camera: DriverCameraStatus {
                 connected: cam_conn,
@@ -612,6 +616,7 @@ impl ObservatoryDriver for AscomDriver {
                 target_temperature_c: target_temp,
                 cooler_on,
                 can_set_temperature: can_set_temp,
+                cooler_power_pct: None,
                 sensor: None,
                 exposing: matches!(cam_state, Some(2) | Some(3) | Some(4)),
             },
@@ -619,6 +624,8 @@ impl ObservatoryDriver for AscomDriver {
             current_filter,
             flat_panel,
             focuser,
+            filter_moving: None,
+            rotator: None,
             safe: safe_val.and_then(|v| v.as_bool()),
             sequence: None,
             recent_images: Vec::new(),
@@ -758,7 +765,7 @@ impl ObservatoryDriver for AscomDriver {
                         .await?;
                         Ok(format!("Cooling camera to {temperature_c}°C."))
                     }
-                    CameraManualCommand::Warm => {
+                    CameraManualCommand::Warm | CameraManualCommand::CoolerOff => {
                         self.put(
                             "disable cooler",
                             &Self::device_path(&entry, "cooleron"),
@@ -887,6 +894,10 @@ impl ObservatoryDriver for AscomDriver {
                     }
                 }
             }
+            ObservatoryEquipmentCommand::Rotator { .. } => Err(DriverError::refused(
+                "rotate",
+                "Rotator control is only available through NINA for now.",
+            )),
             ObservatoryEquipmentCommand::Dome { action } => {
                 let entry = self.require_device(DeviceKind::Dome, "dome").await?;
                 match action {

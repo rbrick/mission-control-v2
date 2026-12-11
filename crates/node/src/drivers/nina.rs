@@ -18,7 +18,8 @@ use crate::session::{outline, resolve_session, Acquire, SessionEquipment, Sessio
 use crate::types::{
     AnnotatedRecentImage, CameraManualCommand, DeviceConnectionAction, DeviceKind, DeviceState,
     DomeManualAction, FilterWheelManualCommand, FlatCoverState, FlatPanelManualCommand,
-    FlatPanelStatus, FocuserManualCommand, FocuserStatus, GuideRms, GuideStep,
+    FlatPanelStatus, FocuserManualCommand, FocuserStatus, FocuserStepSizes, GuideRms, GuideStep,
+    RotatorManualCommand, RotatorStatus,
     GuiderManualCommand, ImageQueueSnapshot, MountManualAction, ObservatoryCapabilities,
     ObservatoryEquipmentCommand, ObservatoryGuiding, ObservatoryImagePreviewState,
     ObservatoryImageResult, ObservatorySequence, ObservatorySessionStep, Optics, RigSessionConfig,
@@ -90,6 +91,19 @@ fn profile_device(profile: Option<&Value>, settings: &str, kind: DeviceKind) -> 
 
 /// NINA's `SensorType`: `Monochrome` (0) or a Bayer/color pattern. Sent as a name or a number
 /// depending on the API version.
+/// Fine and coarse focuser steps: half and five times the autofocus step, as NINA's own focuser buttons use.
+fn focuser_step_sizes(profile: Option<&Value>) -> Option<FocuserStepSizes> {
+    let step = profile?
+        .get("FocuserSettings")?
+        .get("AutoFocusStepSize")?
+        .as_f64()
+        .filter(|n| n.is_finite() && *n >= 1.0)?;
+    Some(FocuserStepSizes {
+        fine: ((step / 2.0).round() as i64).max(1),
+        coarse: (step * 5.0).round() as i64,
+    })
+}
+
 fn camera_sensor(camera: &Value) -> Option<CameraSensor> {
     match camera.get("SensorType")? {
         Value::String(s) if s.eq_ignore_ascii_case("Monochrome") => Some(CameraSensor::Mono),
@@ -1451,7 +1465,7 @@ impl ObservatoryDriver for NinaDriver {
         );
 
         let equipment = equipment?;
-        let [mount, camera, filter_wheel, focuser, flat_panel, .., safety] = &equipment;
+        let [mount, camera, filter_wheel, focuser, flat_panel, rotator, .., safety] = &equipment;
 
         let sequence = seq_res.ok().and_then(|v| sequence_activity(&v));
         let recent_images = imgs_res
@@ -1507,6 +1521,7 @@ impl ObservatoryDriver for NinaDriver {
         let fw_conn = devices[2].connected;
         let foc_conn = devices[3].connected;
         let flat_conn = devices[4].connected;
+        let rot_conn = devices[5].connected;
         let safe_conn = devices.last().is_some_and(|device| device.connected);
 
         let cam_x = camera.get("XSize").and_then(|v| v.as_f64()).filter(|n| n.is_finite() && *n > 0.0);
@@ -1564,6 +1579,8 @@ impl ObservatoryDriver for NinaDriver {
 
         let flat_status = if flat_conn {
             let cover_state = match flat_panel.get("CoverState").and_then(|v| v.as_str()) {
+                Some("NeitherOpenNorClosed" | "Moving") => FlatCoverState::Moving,
+                Some("Error") => FlatCoverState::Error,
                 Some("Open") => FlatCoverState::Open,
                 Some("Closed") => FlatCoverState::Closed,
                 _ => FlatCoverState::Unknown,
@@ -1581,10 +1598,23 @@ impl ObservatoryDriver for NinaDriver {
             None
         };
 
+        let focuser_steps = focuser_step_sizes(profile.as_ref());
+        let rotator_status = if rot_conn {
+            Self::optional_reading(rotator.get("MechanicalPosition"))
+                .or_else(|| Self::optional_reading(rotator.get("Position")))
+                .map(|deg| RotatorStatus {
+                    mechanical_position_deg: deg,
+                    moving: rotator.get("IsMoving").and_then(|v| v.as_bool()) == Some(true),
+                })
+        } else {
+            None
+        };
+
         let focuser_status = if foc_conn {
             Self::optional_reading(focuser.get("Position")).map(|pos| FocuserStatus {
                 position: pos.round() as i64,
                 moving: focuser.get("IsMoving").and_then(|v| v.as_bool()) == Some(true),
+                step_sizes: focuser_steps,
             })
         } else {
             None
@@ -1615,6 +1645,7 @@ impl ObservatoryDriver for NinaDriver {
                 parked: mount.get("AtPark").and_then(|v| v.as_bool()) == Some(true),
                 tracking: mount.get("TrackingEnabled").and_then(|v| v.as_bool()) == Some(true),
                 slewing: mount.get("Slewing").and_then(|v| v.as_bool()) == Some(true),
+                at_home: mount.get("AtHome").and_then(|v| v.as_bool()),
             },
             camera: DriverCameraStatus {
                 connected: cam_conn,
@@ -1623,6 +1654,7 @@ impl ObservatoryDriver for NinaDriver {
                 target_temperature_c: Self::optional_reading(camera.get("TargetTemp")),
                 cooler_on: camera.get("CoolerOn").and_then(|v| v.as_bool()),
                 can_set_temperature: camera.get("CanSetTemperature").and_then(|v| v.as_bool()),
+                cooler_power_pct: Self::optional_reading(camera.get("CoolerPower")),
                 sensor: cam_conn.then(|| camera_sensor(camera)).flatten(),
                 exposing: camera.get("IsExposing").and_then(|v| v.as_bool()).unwrap_or(false),
             },
@@ -1630,6 +1662,8 @@ impl ObservatoryDriver for NinaDriver {
             current_filter,
             flat_panel: flat_status,
             focuser: focuser_status,
+            filter_moving: fw_conn.then(|| filter_wheel.get("IsMoving").and_then(|v| v.as_bool()) == Some(true)),
+            rotator: rotator_status,
             safe: if safe_conn {
                 safety.get("IsSafe").and_then(|v| v.as_bool())
             } else {
@@ -1735,6 +1769,26 @@ impl ObservatoryDriver for NinaDriver {
                     )
                     .await?
                 }
+                // The Advanced API has no cooler switch; a zero-minute warm turns it off straight away.
+                CameraManualCommand::CoolerOff => {
+                    self.call_params(
+                        "turn cooler off",
+                        "/equipment/camera/warm",
+                        &[("cancel", "false".to_string()), ("minutes", "0".to_string())],
+                    )
+                    .await?
+                }
+            },
+            ObservatoryEquipmentCommand::Rotator { command } => match command {
+                RotatorManualCommand::Move { mechanical_deg } => {
+                    self.call_params(
+                        "rotate",
+                        "/equipment/rotator/move-mechanical",
+                        &[("position", mechanical_deg.to_string())],
+                    )
+                    .await?
+                }
+                RotatorManualCommand::Stop => self.call("stop rotator", "/equipment/rotator/stop-move").await?,
             },
             ObservatoryEquipmentCommand::FilterWheel {
                 command: FilterWheelManualCommand::Select { filter },
@@ -2364,6 +2418,40 @@ mod tests {
         let equipment = driver.equipment_status().await.expect("aggregate equipment status");
         assert_eq!(equipment[0]["Connected"], true);
         assert_eq!(equipment[1]["Connected"], false);
+    }
+
+    #[tokio::test]
+    async fn nina_status_reports_transitions_rotator_and_focuser_steps() {
+        let app = Router::new()
+            .route("/v2/api/equipment/info", get(|| async {
+                let mut equipment: Map<String, Value> = NINA_EQUIPMENT.iter().map(|&(_, key, _)| {
+                    (key.into(), serde_json::json!({ "Connected": false }))
+                }).collect();
+                equipment.insert("Mount".into(), serde_json::json!({ "Connected": true, "AtHome": true }));
+                equipment.insert("Camera".into(), serde_json::json!({ "Connected": true, "CoolerPower": 38.5 }));
+                equipment.insert("FilterWheel".into(), serde_json::json!({ "Connected": true, "IsMoving": true }));
+                equipment.insert("Focuser".into(), serde_json::json!({ "Connected": true, "Position": 12840, "IsMoving": false }));
+                equipment.insert("FlatDevice".into(), serde_json::json!({ "Connected": true, "CoverState": "NeitherOpenNorClosed" }));
+                equipment.insert("Rotator".into(), serde_json::json!({ "Connected": true, "Position": 10.0, "MechanicalPosition": 142.5, "IsMoving": true }));
+                Json(serde_json::json!({ "Success": true, "Response": equipment }))
+            }))
+            .route("/v2/api/profile/show", get(|| async {
+                Json(serde_json::json!({ "Success": true, "Response": { "FocuserSettings": { "AutoFocusStepSize": 100 } } }))
+            }));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let status = NinaDriver::new(format!("http://127.0.0.1:{port}")).status().await.expect("status");
+        assert_eq!(status.mount.at_home, Some(true));
+        assert_eq!(status.camera.cooler_power_pct, Some(38.5));
+        assert_eq!(status.filter_moving, Some(true));
+        assert_eq!(status.flat_panel.map(|p| p.cover_state), Some(FlatCoverState::Moving));
+        assert_eq!(status.rotator, Some(RotatorStatus { mechanical_position_deg: 142.5, moving: true }));
+        assert_eq!(
+            status.focuser.and_then(|f| f.step_sizes),
+            Some(FocuserStepSizes { fine: 50, coarse: 500 }),
+        );
     }
 
     #[tokio::test]
