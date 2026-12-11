@@ -176,7 +176,7 @@ export function SettingsView({
 }: {
   readonly onOpenRigSettings?: ((nodeId: string, rigId: string) => void) | undefined;
 } = {}) {
-  const { connection, disconnect } = useNode();
+  const { connection, disconnect, simulating } = useNode();
   const { theme } = useUniwind();
   const dark = theme === "dark";
 
@@ -187,14 +187,14 @@ export function SettingsView({
       <View className="gap-3 rounded-2xl border border-border bg-card p-4">
         <View className="flex-row items-center justify-between gap-3">
           <View className="flex-1">
-            <Text className="text-sm font-semibold">Discovery server</Text>
+            <Text className="text-sm font-semibold">{simulating ? "Simulate mode" : "Discovery server"}</Text>
             <Text className="text-xs text-muted-foreground">
-              {connection ? nodeLabel(connection.baseUrl) : "Not connected"}
+              {simulating ? "A pretend server and rig inside this app" : connection ? nodeLabel(connection.baseUrl) : "Not connected"}
             </Text>
           </View>
           <Button variant="outline" size="sm" onPress={disconnect}>
             <LogOut size={13} color="#a1a1aa" />
-            <Text>Disconnect</Text>
+            <Text>{simulating ? "Leave simulate mode" : "Disconnect"}</Text>
           </Button>
         </View>
         <View className="flex-row items-center justify-between gap-3 border-t border-border pt-3">

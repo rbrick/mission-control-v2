@@ -21,9 +21,11 @@ use crate::discovery::{
     detect_nina_executables, discover_local_observatories, list_nina_profiles,
     merge_discovered_rigs, DiscoverLocalOptions,
 };
+use crate::hand_move::HandMoves;
 use crate::drivers::ascom::AscomDriver;
 use crate::drivers::indi::IndiDriver;
 use crate::drivers::nina::{NinaDriver, ObservatoryImageQueue};
+use crate::drivers::sim::SimDriver;
 use crate::drivers::{
     DriverError, DriverSequenceActivity, DriverStatus, MountAction, ObservatoryDriver,
     SequenceRunAction,
@@ -195,6 +197,7 @@ pub struct RigService {
     runtimes: Mutex<HashMap<String, Arc<RigRuntime>>>,
     indi_cache: Mutex<HashMap<String, CachedIndiEntry>>,
     camera: Arc<CameraManager>,
+    hand_moves: HandMoves,
 }
 
 impl RigService {
@@ -205,6 +208,7 @@ impl RigService {
             discover_options,
             runtimes: Mutex::new(HashMap::new()),
             indi_cache: Mutex::new(HashMap::new()),
+            hand_moves: HandMoves::default(),
         }
     }
 
@@ -434,6 +438,9 @@ impl RigService {
                 );
                 created
             }
+            RigConfig::Simulator { id, fail_percent, .. } => {
+                SimDriver::for_rig(id, f64::from(*fail_percent) / 100.0)
+            }
         }
     }
 
@@ -500,6 +507,7 @@ impl RigService {
                         devices,
                         ..
                     } => Arc::new(IndiDriver::new(host.clone(), Some(*port), devices.clone())),
+                    RigConfig::Simulator { id, fail_percent, .. } => SimDriver::for_rig(id, f64::from(*fail_percent) / 100.0),
                 };
                 driver.ping().await?;
                 driver.image(index).await
@@ -663,6 +671,7 @@ impl RigService {
                 RigConfig::Indi { host, port, .. } => {
                     return format!("INDI server at {host}:{port} is unreachable.");
                 }
+                RigConfig::Simulator { .. } => {}
             }
         }
         error.detail().to_string()
@@ -1148,6 +1157,21 @@ impl RigService {
         command.validate()?;
         let settings = self.load_settings().await.map_err(|e| e.detail().to_string())?;
         let rig = Self::resolve_rig(&settings, rig_id).map_err(|e| e.detail().to_string())?;
+        if let ObservatoryEquipmentCommand::MountMove { direction } = command {
+            let result = match direction {
+                Some(direction) => {
+                    self.hand_moves
+                        .hold(rig.id(), direction, || async {
+                            let driver = self.connect_rig(rig).await?;
+                            require_safe_conditions(&driver, "move mount").await?;
+                            Ok(driver)
+                        })
+                        .await
+                }
+                None => self.hand_moves.release(rig.id()).await,
+            };
+            return result.map(|()| None).map_err(|e| e.detail().to_string());
+        }
         let driver = self.connect_rig(rig).await.map_err(|e| e.detail().to_string())?;
         if let Some(action) = equipment_command_requires_safety(&command) {
             require_safe_conditions(&driver, action)
@@ -1181,6 +1205,7 @@ impl RigService {
     }
 
     pub async fn dispose(&self) {
+        self.hand_moves.stop_all().await;
         self.camera.dispose().await;
         let mut cache = self.indi_cache.lock().await;
         for (_, entry) in cache.drain() {

@@ -18,7 +18,7 @@ use crate::session::SessionOutline;
 use crate::types::{
     CameraManualCommand, DeviceConnectionAction, DeviceKind, DeviceState, DomeManualAction,
     FilterWheelManualCommand, FlatCoverState, FlatPanelManualCommand, FlatPanelStatus,
-    FocuserManualCommand, FocuserStatus, IndiDeviceMap, MountManualAction,
+    FocuserManualCommand, FocuserStatus, IndiDeviceMap, MountManualAction, MoveDirection,
     ObservatoryCapabilities, ObservatoryEquipmentCommand, ObservatoryGuiding, ObservatorySequence, RigSessionConfig,
     Optics, Site, INDI_DEFAULT_PORT,
 };
@@ -1165,6 +1165,33 @@ impl ObservatoryDriver for IndiDriver {
         }
     }
 
+    async fn move_axis(&self, direction: MoveDirection, moving: bool) -> Result<(), DriverError> {
+        self.ensure_connected("move mount").await?;
+        let device =self.require_mapped_device(DeviceKind::Mount, "move mount").await?;
+        // INDI moves at whatever slew rate the mount is set to; we leave that alone.
+        let (prop, elements) = if direction.is_ra() {
+            ("TELESCOPE_MOTION_WE", ["MOTION_WEST", "MOTION_EAST"])
+        } else {
+            ("TELESCOPE_MOTION_NS", ["MOTION_NORTH", "MOTION_SOUTH"])
+        };
+        self.require_vector(&device, prop, "move mount").await?;
+        let wanted = match direction {
+            MoveDirection::West => "MOTION_WEST",
+            MoveDirection::East => "MOTION_EAST",
+            MoveDirection::North => "MOTION_NORTH",
+            MoveDirection::South => "MOTION_SOUTH",
+        };
+        let values: Vec<(&str, bool)> = elements
+            .iter()
+            .map(|el| (*el, moving && *el == wanted))
+            .collect();
+        self.send_xml(
+            if moving { "move mount" } else { "stop mount move" },
+            encode_new_switch_vector(&device, prop, &values),
+        )
+        .await
+    }
+
     async fn equipment(&self, command: ObservatoryEquipmentCommand) -> Result<String, DriverError> {
         self.ensure_connected("equipment").await?;
         match command {
@@ -1187,6 +1214,12 @@ impl ObservatoryDriver for IndiDriver {
                 )
                 .await?;
                 Ok(if on { "Connected." } else { "Disconnected." }.to_string())
+            }
+            ObservatoryEquipmentCommand::MountMove { .. } => {
+                return Err(DriverError::refused(
+                    "move mount",
+                    "Hand moves go through the node's move relay, not the driver.",
+                ))
             }
             ObservatoryEquipmentCommand::Mount { action } => {
                 let device = self.require_mapped_device(DeviceKind::Mount, "mount").await?;

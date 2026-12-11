@@ -1,3 +1,4 @@
+import { SIMULATOR_URL } from "./simulator/simServer";
 /** The Discovery server this app is paired with. */
 export interface SavedServerConnection {
   readonly baseUrl: string;
@@ -52,6 +53,7 @@ export function fleetRigKey(nodeId: string | undefined, rigId: string | undefine
 
 /** A short label for a rig PC: its host, without the default node port. */
 export function nodeLabel(baseUrl: string): string {
+  if (baseUrl === SIMULATOR_URL) return "Simulate mode";
   try {
     const url = new URL(baseUrl);
     return url.port && url.port !== "3790" ? `${url.hostname}:${url.port}` : url.hostname;

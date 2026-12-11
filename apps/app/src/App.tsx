@@ -1,5 +1,5 @@
 import { PortalHost } from "@rn-primitives/portal";
-import { ChevronLeft, Moon, Plus, Settings, Sparkles } from "lucide-react-native";
+import { ChevronLeft, FlaskConical, Moon, Plus, Settings, Sparkles } from "lucide-react-native";
 import * as React from "react";
 import { Image, Platform, Pressable, ScrollView, StatusBar, useWindowDimensions, View } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
@@ -132,9 +132,24 @@ function CommandBar({ placeholder, hint, onOpen }: { readonly placeholder: strin
   );
 }
 
+
+/** Always on screen in simulate mode, so a pretend rig is never mistaken for a real one. */
+function SimulateBanner({ onLeave }: { readonly onLeave: () => void }) {
+  return (
+    <View className="h-9 shrink-0 flex-row items-center gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4">
+      <FlaskConical size={13} color="#f59e0b" />
+      <Text className="flex-1 text-xs text-amber-500" numberOfLines={1}>
+        Simulate mode · a pretend rig, nothing here touches real equipment
+      </Text>
+      <Pressable accessibilityRole="button" onPress={onLeave} className="rounded-md px-2 py-1 web:hover:bg-amber-500/15">
+        <Text className="text-xs font-medium text-amber-500">Leave</Text>
+      </Pressable>
+    </View>
+  );
+}
 function DiscoveryShell() {
   const { theme } = useUniwind();
-  const { hydrated, connection, nodes, activeRigKey, status, selectRig } = useNode();
+  const { hydrated, connection, nodes, activeRigKey, status, selectRig, simulating, disconnect } = useNode();
   const { width, height } = useWindowDimensions();
   const wide = width >= 960;
   const [page, setPage] = React.useState<Page>("fleet");
@@ -276,6 +291,7 @@ function DiscoveryShell() {
               </View>
             </View>
           )}
+          {simulating ? <SimulateBanner onLeave={disconnect} /> : null}
           {page === "hal" ? (
             <HalView
               width={mainWidth}

@@ -176,7 +176,19 @@ export const IndiRigConfig = Schema.Struct({
 });
 export type IndiRigConfig = typeof IndiRigConfig.Type;
 
-export const RigConfig = Schema.Union([NinaRigConfig, AscomRigConfig, IndiRigConfig]);
+/** A pretend rig inside the node, for trying the app without hardware. */
+export const SimulatorRigConfig = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  name: TrimmedNonEmptyString,
+  provider: Schema.Literal("simulator"),
+  /** Share of commands that go wrong on purpose, 0 to 100. */
+  failPercent: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 100 })).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(0)),
+  ),
+});
+export type SimulatorRigConfig = typeof SimulatorRigConfig.Type;
+
+export const RigConfig = Schema.Union([NinaRigConfig, AscomRigConfig, IndiRigConfig, SimulatorRigConfig]);
 export type RigConfig = typeof RigConfig.Type;
 
 export const CameraServerConfig = Schema.Struct({

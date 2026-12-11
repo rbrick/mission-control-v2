@@ -5,7 +5,7 @@ import { ObservatorySettings, RigConfig } from "./settings.ts";
 export const OBSERVATORY_CAMERA_STREAM_PATH = "/ws/observatory/camera";
 export const OBSERVATORY_CAMERA_TIMESCALE = 90_000;
 
-export const ObservatoryProviderKind = Schema.Literals(["nina", "ascom", "indi"]);
+export const ObservatoryProviderKind = Schema.Literals(["nina", "ascom", "indi", "simulator"]);
 export type ObservatoryProviderKind = typeof ObservatoryProviderKind.Type;
 
 export const ObservatoryCapabilities = Schema.Struct({
@@ -237,6 +237,10 @@ export const ObservatorySequenceCommand = Schema.Union([
 ]);
 export type ObservatorySequenceCommand = typeof ObservatorySequenceCommand.Type;
 
+/** East/west turn the RA axis, north/south the Dec axis. */
+export const MountMoveDirection = Schema.Literals(["north", "south", "east", "west"]);
+export type MountMoveDirection = typeof MountMoveDirection.Type;
+
 /** Direct manual device controls triggered from a client outside an autonomous sequence. */
 export const ObservatoryEquipmentCommand = Schema.Union([
   Schema.Struct({
@@ -247,6 +251,14 @@ export const ObservatoryEquipmentCommand = Schema.Union([
   Schema.Struct({
     target: Schema.Literal("mount"),
     action: Schema.Literals(["home", "park", "unpark", "stop", "trackingOn", "trackingOff"]),
+  }),
+  /**
+   * Hold-to-move heartbeat: resend about every 400 ms while the button is held. The node stops
+   * the mount when they stop arriving. No direction stops the move now.
+   */
+  Schema.Struct({
+    target: Schema.Literal("mountMove"),
+    direction: Schema.optionalKey(MountMoveDirection),
   }),
   Schema.Struct({
     target: Schema.Literal("camera"),

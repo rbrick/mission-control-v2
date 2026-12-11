@@ -53,8 +53,9 @@ export function RigEditForm({
   readonly onCancel: () => void;
 }) {
   const [name, setName] = React.useState(rig.name);
-  const [host, setHost] = React.useState(rig.provider === "ascom" ? "" : rig.host);
-  const [port, setPort] = React.useState(rig.provider === "ascom" ? "" : String(rig.port));
+  const [host, setHost] = React.useState(rig.provider === "nina" || rig.provider === "indi" ? rig.host : "");
+  const [port, setPort] = React.useState(rig.provider === "nina" || rig.provider === "indi" ? String(rig.port) : "");
+  const [failPercent, setFailPercent] = React.useState(rig.provider === "simulator" ? String(rig.failPercent) : "0");
   const [baseUrl, setBaseUrl] = React.useState(rig.provider === "ascom" ? rig.baseUrl : "");
   const [profileId, setProfileId] = React.useState(rig.provider === "nina" ? rig.profileId : "");
   const [executablePath] = React.useState(
@@ -71,6 +72,11 @@ export function RigEditForm({
     if (rig.provider === "ascom") {
       if (!/^https?:\/\//.test(baseUrl.trim())) return setError("Enter an http:// Alpaca URL.");
       return onSave({ ...rig, name: trimmedName, baseUrl: baseUrl.trim() }, makeDefault);
+    }
+    if (rig.provider === "simulator") {
+      const percent = Number(failPercent.trim());
+      if (!Number.isInteger(percent) || percent < 0 || percent > 100) return setError("Enter a failure rate from 0 to 100.");
+      return onSave({ ...rig, name: trimmedName, failPercent: percent }, makeDefault);
     }
     const nextPort = parsePort(port);
     if (!host.trim() || nextPort === null) return setError("Enter a host and a port from 1 to 65535.");
@@ -100,6 +106,8 @@ export function RigEditForm({
         <Field label="Name" value={name} onChange={setName} />
         {rig.provider === "ascom" ? (
           <Field label="Alpaca URL" value={baseUrl} onChange={setBaseUrl} />
+        ) : rig.provider === "simulator" ? (
+          <Field label="Failing commands (%)" value={failPercent} onChange={setFailPercent} />
         ) : (
           <>
             <Field label="Host" value={host} onChange={setHost} />

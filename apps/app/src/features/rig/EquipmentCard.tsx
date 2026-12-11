@@ -1,4 +1,5 @@
 import type {
+  MountMoveDirection,
   ObservatoryDeviceKind,
   ObservatoryEquipmentCommand,
   ObservatoryStatus,
@@ -12,6 +13,7 @@ import {
   Lightbulb,
   RotateCw,
   ShieldCheck,
+  Square,
   Telescope,
   ToggleRight,
   Warehouse,
@@ -28,6 +30,7 @@ import { cn } from "../../lib/utils";
 import { useNode } from "../../state/nodeContext";
 import {
   iconTint,
+  LockButton,
   parseNumber,
   RowAction,
   type RowActionState,
@@ -51,6 +54,7 @@ import {
   rotatorReading,
 } from "./equipmentReadings";
 import { useEquipmentActions } from "./useEquipmentActions";
+import { useMountMove } from "./useMountMove";
 
 const ICON: Record<ObservatoryDeviceKind, LucideIcon> = {
   mount: Telescope,
@@ -110,6 +114,26 @@ function Field({ label, hint, children }: { readonly label: string; readonly hin
   );
 }
 
+/** True while a sequence runs and nobody has unlocked the card. */
+const EquipmentLocked = React.createContext(false);
+
+/** Relocks this long after the last touch on an unlocked card, while a sequence is running. */
+const RELOCK_IDLE_MS = 2 * 60_000;
+
+/** Controls that the lock turns off: dimmed and deaf to taps, but still visible. */
+function Guarded({ locked, className, children }: { readonly locked: boolean; readonly className?: string; readonly children: React.ReactNode }) {
+  return (
+    <View
+      pointerEvents={locked ? "none" : "auto"}
+      accessibilityElementsHidden={locked}
+      importantForAccessibility={locked ? "no-hide-descendants" : "auto"}
+      className={cn(className, locked && "opacity-40")}
+    >
+      {children}
+    </View>
+  );
+}
+
 /** The shared row: icon, name, status line, one action, connection switch. Always 60px tall. */
 function DeviceRowFrame({
   device,
@@ -140,6 +164,7 @@ function DeviceRowFrame({
   const error = errorSlot ? actions.errors[errorSlot] : undefined;
   const shown: RowActionState | null =
     errorSlot && actions.canRetry(errorSlot) ? { kind: "retry", onPress: () => actions.retry(errorSlot) } : action;
+  const locked = React.useContext(EquipmentLocked);
   const Icon = ICON[kind];
   const tint = iconTint(light);
   const isOpen = expandable && open;
@@ -159,7 +184,7 @@ function DeviceRowFrame({
           </View>
           <View className="min-w-0 flex-1">
             <View className="min-w-0 flex-row items-baseline gap-2">
-              <Text className="text-sm font-medium">{DEVICE_LABEL[kind]}</Text>
+              <Text numberOfLines={1} className="shrink-0 text-sm font-medium">{DEVICE_LABEL[kind]}</Text>
               {device.name ? (
                 <Text numberOfLines={1} className="shrink text-[11px] text-muted-foreground/70">
                   {device.name}
@@ -169,11 +194,17 @@ function DeviceRowFrame({
             <StatusLine dot={reading.dot} text={reading.text} error={error} light={light} lightPct={lightPct} />
           </View>
         </Pressable>
-        <RowAction state={shown} />
-        {connection}
+        <Guarded locked={locked} className="flex-row items-center gap-3">
+          <RowAction state={shown} />
+          {connection}
+        </Guarded>
       </View>
-      {below}
-      {isOpen ? <View className="gap-3 pb-4 pl-[60px] pr-4">{children}</View> : null}
+      {below ? <Guarded locked={locked}>{below}</Guarded> : null}
+      {isOpen ? (
+        <Guarded locked={locked} className="gap-3 pb-4 pl-[60px] pr-4">
+          {children}
+        </Guarded>
+      ) : null}
     </View>
   );
 }
@@ -200,16 +231,88 @@ function busyState(actions: Actions, slot: string, status: ObservatoryStatus): R
 }
 
 // ---------------------------------------------------------------------------------------------
-// Mount: Park / Unpark on the row; tracking and Go home inside.
+// Mount: Park / Unpark on the row; the move pad, tracking and Go home inside.
 
 const MOUNT_STOP: ObservatoryEquipmentCommand = { target: "mount", action: "stop" };
 
+const PAD_CELL = "size-11 items-center justify-center rounded-[10px] border border-foreground/15 web:select-none web:touch-none";
+
+/** Hold-to-move, like a hand controller. The middle button stops whatever the mount is doing. */
+function MovePad({
+  held,
+  disabled,
+  onPress,
+  onRelease,
+  onStop,
+}: {
+  readonly held: MountMoveDirection | null;
+  readonly disabled: boolean;
+  readonly onPress: (direction: MountMoveDirection) => void;
+  readonly onRelease: () => void;
+  readonly onStop: (() => void) | undefined;
+}) {
+  const cell = (direction: MountMoveDirection, label: string) => {
+    const on = held === direction;
+    return (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Move ${direction}`}
+        accessibilityHint="Hold to move, let go to stop"
+        accessibilityState={{ disabled, selected: on }}
+        disabled={disabled}
+        onPressIn={() => onPress(direction)}
+        onPressOut={onRelease}
+        className={cn(PAD_CELL, on ? "border-transparent bg-foreground" : "web:hover:bg-accent", disabled && "opacity-30")}
+      >
+        <Text className={cn("text-[13px] font-semibold", on && "text-background")}>{label}</Text>
+      </Pressable>
+    );
+  };
+  const blank = <View className="size-11" />;
+  return (
+    <View className="shrink-0 gap-1.5">
+      <View className="flex-row gap-1.5">
+        {blank}
+        {cell("north", "N")}
+        {blank}
+      </View>
+      <View className="flex-row gap-1.5">
+        {cell("west", "W")}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Stop the mount"
+          disabled={!onStop}
+          onPress={onStop}
+          className={cn(PAD_CELL, onStop ? "web:hover:bg-accent" : "opacity-30")}
+        >
+          <Square size={12} color="#f87171" fill="#f87171" />
+        </Pressable>
+        {cell("east", "E")}
+      </View>
+      <View className="flex-row gap-1.5">
+        {blank}
+        {cell("south", "S")}
+        {blank}
+      </View>
+    </View>
+  );
+}
+
 function MountRow(props: RowProps) {
-  const { device, status, actions, online } = props;
+  const { device, status, actions, online, open } = props;
   const m = status.mount;
   const pending = actions.pending.mount;
   const tracking = actions.pending["mount:tracking"];
   const ready = device.connected && online;
+  const { report } = actions;
+  const move = useMountMove(React.useCallback((text: string) => report("mount:move", text), [report]));
+  const { release } = move;
+
+  // The pad lives in the expanded area: closing it, losing the mount, or the card locking lets go.
+  const locked = React.useContext(EquipmentLocked);
+  React.useEffect(() => {
+    if (!open || !ready || locked) release();
+  }, [open, ready, locked, release]);
 
   const park = () =>
     void actions.send("mount", { target: "mount", action: "park" }, {
@@ -238,50 +341,70 @@ function MountRow(props: RowProps) {
     });
   };
 
+  const moving = move.held !== null;
+  const stopMount = moving
+    ? release
+    : pending?.stop
+      ? () => actions.stop("mount")
+      : m?.slewing
+        ? () => void actions.fire("mount", MOUNT_STOP)
+        : undefined;
+
   let action: RowActionState | null = null;
   if (ready && m) {
-    action =
-      busyState(actions, "mount", status) ??
-      (m.parked
-        ? { kind: "idle", label: "Unpark", onPress: unpark }
-        : m.slewing
-          ? { kind: "busy", label: "Slewing", onStop: () => void actions.fire("mount", MOUNT_STOP) }
-          : { kind: "idle", label: "Park", onPress: park });
+    action = moving
+      ? { kind: "busy", label: "Moving", onStop: release }
+      : (busyState(actions, "mount", status) ??
+        (m.parked
+          ? { kind: "idle", label: "Unpark", onPress: unpark }
+          : m.slewing
+            ? { kind: "busy", label: "Slewing", onStop: () => void actions.fire("mount", MOUNT_STOP) }
+            : { kind: "idle", label: "Park", onPress: park }));
   }
 
   return (
     <DeviceRowFrame
       {...props}
-      reading={connectionReading(device, actions) ?? mountReading(status, pending?.label) ?? CONNECTED}
+      reading={connectionReading(device, actions) ?? mountReading(status, moving ? `Moving ${move.held}` : pending?.label) ?? CONNECTED}
       action={action}
       expandable={ready && Boolean(m)}
     >
       {m ? (
-        <>
-          <Field label="Tracking" hint={m.parked ? "Unpark to track" : undefined}>
-            <Switch
-              accessibilityLabel="Tracking"
-              checked={tracking ? Boolean(tracking.meta) : m.tracking}
-              pending={Boolean(tracking)}
-              disabled={m.parked || Boolean(pending)}
-              onCheckedChange={(next) =>
-                void actions.send("mount:tracking", { target: "mount", action: next ? "trackingOn" : "trackingOff" }, {
-                  label: "Tracking",
-                  meta: next,
-                  until: (s) => s.mount?.tracking === next,
-                  timeoutMs: 20_000,
-                  timeoutText: `Tracking didn't turn ${next ? "on" : "off"}`,
-                })
-              }
-            />
-          </Field>
-          <View className="flex-row flex-wrap gap-2">
-            <SmallButton label="Go home" disabled={m.parked || m.atHome === true || Boolean(pending)} onPress={home} />
-            {m.slewing || pending?.stop ? (
-              <SmallButton label="Stop" destructive onPress={() => (pending?.stop ? actions.stop("mount") : void actions.fire("mount", MOUNT_STOP))} />
-            ) : null}
+        <View className="flex-row items-center gap-5">
+          <MovePad
+            held={move.held}
+            // A goto in progress (slewing without our hold) locks the pad; a hand move shows as slewing too.
+            disabled={!ready || m.parked || Boolean(pending) || (m.slewing && !moving)}
+            onPress={move.press}
+            onRelease={release}
+            onStop={stopMount}
+          />
+          <View className="min-w-0 flex-1 gap-2.5">
+            <Field label="Tracking">
+              <Switch
+                accessibilityLabel="Tracking"
+                checked={tracking ? Boolean(tracking.meta) : m.tracking}
+                pending={Boolean(tracking)}
+                disabled={m.parked || Boolean(pending)}
+                onCheckedChange={(next) =>
+                  void actions.send("mount:tracking", { target: "mount", action: next ? "trackingOn" : "trackingOff" }, {
+                    label: "Tracking",
+                    meta: next,
+                    until: (s) => s.mount?.tracking === next,
+                    timeoutMs: 20_000,
+                    timeoutText: `Tracking didn't turn ${next ? "on" : "off"}`,
+                  })
+                }
+              />
+            </Field>
+            <View className="flex-row">
+              <SmallButton label="Go home" disabled={m.parked || m.atHome === true || Boolean(pending) || moving} onPress={home} />
+            </View>
+            <Text className="text-[11px] leading-4 text-muted-foreground">
+              {m.parked ? "Unpark to move, track or home." : "Hold a direction to move. Let go to stop."}
+            </Text>
           </View>
-        </>
+        </View>
       ) : null}
     </DeviceRowFrame>
   );
@@ -796,7 +919,7 @@ function PlainRow(props: RowProps) {
   return (
     <DeviceRowFrame
       {...props}
-      reading={connectionReading(device, actions) ?? (text ? { dot: device.kind === "safetyMonitor" && status.safe === false ? "bad" : "idle", text } : CONNECTED)}
+      reading={connectionReading(device, actions) ?? (text ? { dot: device.kind === "safetyMonitor" && status.safe !== undefined ? (status.safe ? "ok" : "bad") : "idle", text } : CONNECTED)}
       action={null}
       expandable={false}
     />
@@ -846,6 +969,23 @@ export function EquipmentCard({
   const [showOtherDevices, setShowOtherDevices] = React.useState(false);
   const { present, missing } = splitDevices(status);
   const online = status.control.state === "online";
+  // Protected mode: while a sequence runs, the controls are locked against stray taps. Holding
+  // the header button unlocks them for emergencies; they relock after two idle minutes, and
+  // every new run starts locked.
+  const running = status.sequence?.running === true;
+  const [unlocked, setUnlocked] = React.useState(false);
+  const lastTouch = React.useRef(0);
+  React.useEffect(() => {
+    if (!running) setUnlocked(false);
+  }, [running]);
+  React.useEffect(() => {
+    if (!running || !unlocked) return;
+    const tick = setInterval(() => {
+      if (Date.now() - lastTouch.current > RELOCK_IDLE_MS) setUnlocked(false);
+    }, 5_000);
+    return () => clearInterval(tick);
+  }, [running, unlocked]);
+  const locked = running && !unlocked;
   const nina = online && (status.provider === "nina" || status.control.driver.toLowerCase() === "nina");
   // Older nodes and profiles that are temporarily unreadable omit configuration metadata.
   const unverified = nina
@@ -870,13 +1010,35 @@ export function EquipmentCard({
   const allConnected = connected.length > 0 && disconnected.length === 0;
 
   return (
-    <View className="overflow-hidden rounded-2xl border border-border bg-card">
+    <View
+      className="overflow-hidden rounded-2xl border border-border bg-card"
+      // Any touch on an unlocked card counts as activity and holds off the relock.
+      onStartShouldSetResponderCapture={() => {
+        lastTouch.current = Date.now();
+        return false;
+      }}
+    >
       <View className="h-[54px] flex-row items-center gap-2 border-b border-border px-4">
         <Text className="text-sm font-semibold">Equipment</Text>
-        <Text className="flex-1 text-xs text-muted-foreground">
-          {present.length > 0 ? `${connected.length} of ${present.length} connected` : ""}
+        <Text numberOfLines={1} className={cn("flex-1 text-xs", running && unlocked ? "text-amber-500" : "text-muted-foreground")}>
+          {locked
+            ? "Locked while imaging"
+            : running
+              ? "Unlocked · relocks when idle"
+              : present.length > 0
+                ? `${connected.length} of ${present.length} connected`
+                : ""}
         </Text>
-        {online ? (
+        {running ? (
+          <LockButton
+            locked={locked}
+            onUnlock={() => {
+              lastTouch.current = Date.now();
+              setUnlocked(true);
+            }}
+            onLock={() => setUnlocked(false)}
+          />
+        ) : online ? (
           <Button
             variant="ghost"
             size="sm"
@@ -889,6 +1051,7 @@ export function EquipmentCard({
         ) : null}
       </View>
 
+      <EquipmentLocked.Provider value={locked}>
       {rows.map((device) => {
         const conn = actions.pending[`conn:${device.kind}`];
         const props: RowProps = {
@@ -929,6 +1092,7 @@ export function EquipmentCard({
             return <PlainRow key={device.kind} {...props} />;
         }
       })}
+      </EquipmentLocked.Provider>
 
       {unverified.some((device) => device.kind !== "mount") ? (
         <Button

@@ -3,6 +3,7 @@ pub mod camera;
 pub mod config;
 pub mod discovery;
 pub mod drivers;
+pub mod hand_move;
 pub mod http;
 pub mod mcp;
 pub mod pairing;

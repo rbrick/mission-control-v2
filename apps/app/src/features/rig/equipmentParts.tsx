@@ -1,4 +1,4 @@
-import { AlertCircle, Check, Lightbulb, Minus, Plus, Square } from "lucide-react-native";
+import { AlertCircle, Check, Lightbulb, Lock, LockOpen, Minus, Plus, Square } from "lucide-react-native";
 import * as React from "react";
 import { Animated, Easing, Pressable, TextInput, View } from "react-native";
 
@@ -122,7 +122,7 @@ export type RowActionState =
   | { readonly kind: "retry"; readonly onPress: () => void };
 
 const ACTION_BOX =
-  "relative h-8 w-36 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg border border-foreground/15 px-2";
+  "relative h-8 w-32 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg border border-foreground/15 px-2";
 
 /** The row's one button. Fixed width, so a label change never moves anything. */
 export function RowAction({ state }: { readonly state: RowActionState | null }) {
@@ -326,4 +326,69 @@ export function Stepper({
 export function parseNumber(text: string): number | undefined {
   const n = Number.parseFloat(text.replace(/[−–]/g, "-").replace(/[,\s°]/g, ""));
   return Number.isFinite(n) ? n : undefined;
+}
+
+/** How long the unlock button has to be held. */
+export const UNLOCK_HOLD_MS = 1_000;
+
+/**
+ * The equipment lock's header control, the same size as "Connect all" so swapping them moves
+ * nothing. Locked: hold for a second to unlock; the button fills while held and empties if you
+ * let go early. Unlocked: one tap locks again.
+ */
+export function LockButton({ locked, onUnlock, onLock }: { readonly locked: boolean; readonly onUnlock: () => void; readonly onLock: () => void }) {
+  const fill = React.useRef(new Animated.Value(0)).current;
+  const [holding, setHolding] = React.useState(false);
+
+  const begin = () => {
+    setHolding(true);
+    Animated.timing(fill, { toValue: 1, duration: UNLOCK_HOLD_MS, easing: Easing.linear, useNativeDriver: false }).start(({ finished }) => {
+      if (!finished) return;
+      fill.setValue(0);
+      setHolding(false);
+      onUnlock();
+    });
+  };
+  const cancel = () => {
+    setHolding(false);
+    Animated.timing(fill, { toValue: 0, duration: 150, useNativeDriver: false }).start();
+  };
+
+  if (!locked) {
+    return (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Lock equipment controls"
+        onPress={onLock}
+        className="h-8 w-32 flex-row items-center justify-center gap-1.5 rounded-lg border border-amber-500/40 active:bg-accent web:hover:bg-accent"
+      >
+        <LockOpen size={13} color="#f59e0b" />
+        <Text className="text-xs font-medium text-amber-500">Lock</Text>
+      </Pressable>
+    );
+  }
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="Unlock equipment controls"
+      accessibilityHint="Press and hold for a second"
+      onPressIn={begin}
+      onPressOut={cancel}
+      className="relative h-8 w-32 flex-row items-center justify-center gap-1.5 overflow-hidden rounded-lg border border-foreground/15 web:select-none"
+    >
+      <Animated.View
+        pointerEvents="none"
+        style={{
+          position: "absolute",
+          left: 0,
+          top: 0,
+          bottom: 0,
+          width: fill.interpolate({ inputRange: [0, 1], outputRange: ["0%", "100%"] }),
+          backgroundColor: "rgba(250,250,250,0.14)",
+        }}
+      />
+      <Lock size={13} color="#a1a1aa" />
+      <Text className="text-xs font-medium">{holding ? "Keep holding" : "Hold to unlock"}</Text>
+    </Pressable>
+  );
 }

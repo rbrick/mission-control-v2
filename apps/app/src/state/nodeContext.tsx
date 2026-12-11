@@ -12,6 +12,7 @@ import { Platform } from "react-native";
 
 import { parseConnectHash } from "../lib/connectLink";
 import { EMPTY_SESSION, fleetRigKey, normalizeServer } from "../lib/fleet";
+import { isSimulatorConnection, simulatedServerClient, SIMULATOR_TOKEN, SIMULATOR_URL } from "../lib/simulator/simServer";
 import {
   loadSession,
   saveSession,
@@ -41,6 +42,10 @@ export interface NodeContextValue {
   readonly statusLoading: boolean;
   readonly statusError: string | null;
   readonly autoConnectError: string | null;
+  /** True in simulate mode: a pretend server and rig inside the app, no hardware. */
+  readonly simulating: boolean;
+  /** Switches to simulate mode. Leave it with `disconnect`. */
+  readonly startSimulator: () => Promise<void>;
   /** Pairs this app with a Discovery server. */
   readonly connect: (connection: SavedServerConnection) => Promise<void>;
   readonly disconnect: () => void;
@@ -68,11 +73,13 @@ function errorText(cause: unknown): string {
 }
 
 function serverClientFor(connection: SavedServerConnection): ServerClient {
+  if (isSimulatorConnection(connection)) return simulatedServerClient();
   return createServerClient({ ...connection, fetch: streamingFetch });
 }
 
 /** Checks a link points at a Discovery server that accepts this token. */
 async function verifyServer(connection: SavedServerConnection) {
+  if (isSimulatorConnection(connection)) return (await simulatedServerClient().listNodes()).nodes;
   const server = serverClientFor(connection);
   const health = await server.health();
   if (health.role !== "server") {
@@ -309,6 +316,11 @@ export function NodeProvider({ children }: { readonly children: React.ReactNode 
     [server, session.server, activeNodeId, commitSession, refreshNodes],
   );
 
+  const startSimulator = React.useCallback(
+    () => connect({ baseUrl: SIMULATOR_URL, token: SIMULATOR_TOKEN }),
+    [connect],
+  );
+
   const disconnect = React.useCallback(() => {
     resetRigState();
     setNodes(null);
@@ -332,6 +344,8 @@ export function NodeProvider({ children }: { readonly children: React.ReactNode 
     statusLoading,
     statusError,
     autoConnectError,
+    simulating: isSimulatorConnection(connection),
+    startSimulator,
     connect,
     disconnect,
     selectRig,

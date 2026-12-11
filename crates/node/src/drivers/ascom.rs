@@ -9,13 +9,13 @@ use tokio::sync::RwLock;
 
 use crate::drivers::{
     DriverCameraStatus, DriverError, DriverMountStatus, DriverStatus, MountAction,
-    ObservatoryDriver, SequenceRunAction, SideOfPier,
+    max_axis_rate, ObservatoryDriver, SequenceRunAction, SideOfPier,
 };
 use crate::session::SessionOutline;
 use crate::types::{
     AscomDeviceMap, CameraManualCommand, DeviceConnectionAction, DeviceKind, DeviceState,
     DomeManualAction, FilterWheelManualCommand, FlatCoverState, FlatPanelManualCommand,
-    FlatPanelStatus, FocuserManualCommand, FocuserStatus, MountManualAction,
+    FlatPanelStatus, FocuserManualCommand, FocuserStatus, MountManualAction, MoveDirection,
     ObservatoryCapabilities, ObservatoryEquipmentCommand, ObservatoryGuiding, ObservatorySequence, RigSessionConfig,
     Optics, Site,
 };
@@ -669,6 +669,32 @@ impl ObservatoryDriver for AscomDriver {
         }
     }
 
+    async fn move_axis(&self, direction: MoveDirection, moving: bool) -> Result<(), DriverError> {
+        let entry = self.require_device(DeviceKind::Mount, "move mount").await?;
+        let axis = if direction.is_ra() { "0" } else { "1" };
+        let rate = if moving {
+            let rates = self
+                .get(
+                    "read mount axis rates",
+                    &format!("{}?Axis={axis}", Self::device_path(&entry, "axisrates")),
+                )
+                .await?;
+            let max = max_axis_rate(&rates).ok_or_else(|| {
+                DriverError::refused("move mount", "The mount reports no manual move rates.")
+            })?;
+            max * direction.sign()
+        } else {
+            0.0
+        };
+        self.put(
+            if moving { "move mount" } else { "stop mount move" },
+            &Self::device_path(&entry, "moveaxis"),
+            &[("Axis", axis.into()), ("Rate", rate.to_string())],
+        )
+        .await?;
+        Ok(())
+    }
+
     async fn equipment(&self, command: ObservatoryEquipmentCommand) -> Result<String, DriverError> {
         match command {
             ObservatoryEquipmentCommand::Device { kind, action } => {
@@ -694,6 +720,12 @@ impl ObservatoryDriver for AscomDriver {
                     "Disconnected."
                 }
                 .to_string())
+            }
+            ObservatoryEquipmentCommand::MountMove { .. } => {
+                return Err(DriverError::refused(
+                    "move mount",
+                    "Hand moves go through the node's move relay, not the driver.",
+                ))
             }
             ObservatoryEquipmentCommand::Mount { action } => {
                 let entry = self.require_device(DeviceKind::Mount, "mount").await?;

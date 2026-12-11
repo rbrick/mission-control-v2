@@ -139,6 +139,11 @@ export function useEquipmentActions(status: ObservatoryStatus) {
     [pending, clearSlot, fire],
   );
 
+  /** Show an error from work that doesn't go through `send` (e.g. hand moves). */
+  const report = React.useCallback((slot: Slot, text: string) => {
+    setErrors((prev) => ({ ...prev, [slot]: text }));
+  }, []);
+
   // Settle anything the latest status confirms.
   React.useEffect(() => {
     for (const [slot, entry] of Object.entries(pending)) {
@@ -184,5 +189,5 @@ export function useEquipmentActions(status: ObservatoryStatus) {
   const retry = React.useCallback((slot: Slot) => retries.current[slot]?.(), []);
   const canRetry = (slot: Slot) => slot in retries.current;
 
-  return { pending, errors, done, send, fire, stop, retry, canRetry, clearError };
+  return { pending, errors, done, send, fire, stop, retry, canRetry, clearError, report };
 }

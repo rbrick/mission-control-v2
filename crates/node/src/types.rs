@@ -51,6 +51,7 @@ pub enum ObservatoryProviderKind {
     Nina,
     Ascom,
     Indi,
+    Simulator,
 }
 
 impl std::fmt::Display for ObservatoryProviderKind {
@@ -59,6 +60,7 @@ impl std::fmt::Display for ObservatoryProviderKind {
             Self::Nina => f.write_str("nina"),
             Self::Ascom => f.write_str("ascom"),
             Self::Indi => f.write_str("indi"),
+            Self::Simulator => f.write_str("simulator"),
         }
     }
 }
@@ -482,6 +484,40 @@ pub enum MountManualAction {
     TrackingOff,
 }
 
+/// Which way a hand move pushes the mount: east/west on the RA axis, north/south on Dec.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MoveDirection {
+    North,
+    South,
+    East,
+    West,
+}
+
+impl MoveDirection {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::North => "north",
+            Self::South => "south",
+            Self::East => "east",
+            Self::West => "west",
+        }
+    }
+
+    /// True for east/west, which turn the RA (primary) axis.
+    pub fn is_ra(self) -> bool {
+        matches!(self, Self::East | Self::West)
+    }
+
+    /// The sign of the axis rate, matching NINA's own buttons: east and north are positive.
+    pub fn sign(self) -> f64 {
+        match self {
+            Self::North | Self::East => 1.0,
+            Self::South | Self::West => -1.0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
 pub enum CameraManualCommand {
@@ -569,6 +605,12 @@ pub enum ObservatoryEquipmentCommand {
     },
     Mount {
         action: MountManualAction,
+    },
+    /// A hold-to-move heartbeat. The app resends it while the button is held and the node
+    /// stops the mount when the heartbeats stop. No direction means "stop now".
+    MountMove {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        direction: Option<MoveDirection>,
     },
     Camera {
         #[serde(flatten)]
@@ -963,6 +1005,14 @@ pub enum RigConfig {
         #[serde(skip_serializing_if = "Option::is_none")]
         session: Option<RigSessionConfig>,
     },
+    /// A pretend rig that lives inside the node, for trying the app without hardware.
+    Simulator {
+        id: String,
+        name: String,
+        /// Share of commands that go wrong on purpose, 0 to 100.
+        #[serde(rename = "failPercent", default)]
+        fail_percent: u8,
+    },
 }
 
 pub fn is_valid_host(host: &str) -> bool {
@@ -1000,13 +1050,13 @@ pub fn is_valid_http_base_url(raw: &str) -> bool {
 impl RigConfig {
     pub fn id(&self) -> &str {
         match self {
-            Self::Nina { id, .. } | Self::Ascom { id, .. } | Self::Indi { id, .. } => id,
+            Self::Nina { id, .. } | Self::Ascom { id, .. } | Self::Indi { id, .. } | Self::Simulator { id, .. } => id,
         }
     }
 
     pub fn name(&self) -> &str {
         match self {
-            Self::Nina { name, .. } | Self::Ascom { name, .. } | Self::Indi { name, .. } => name,
+            Self::Nina { name, .. } | Self::Ascom { name, .. } | Self::Indi { name, .. } | Self::Simulator { name, .. } => name,
         }
     }
 
@@ -1015,6 +1065,7 @@ impl RigConfig {
             Self::Nina { .. } => ObservatoryProviderKind::Nina,
             Self::Ascom { .. } => ObservatoryProviderKind::Ascom,
             Self::Indi { .. } => ObservatoryProviderKind::Indi,
+            Self::Simulator { .. } => ObservatoryProviderKind::Simulator,
         }
     }
 
@@ -1031,7 +1082,7 @@ impl RigConfig {
     pub fn with_id(&self, new_id: String) -> Self {
         let mut cloned = self.clone();
         match &mut cloned {
-            Self::Nina { id, .. } | Self::Ascom { id, .. } | Self::Indi { id, .. } => *id = new_id,
+            Self::Nina { id, .. } | Self::Ascom { id, .. } | Self::Indi { id, .. } | Self::Simulator { id, .. } => *id = new_id,
         }
         cloned
     }
@@ -1075,6 +1126,13 @@ impl RigConfig {
                 *host = host.trim().to_string();
                 if id.is_empty() || name.is_empty() || !is_valid_host(host) || *port == 0 {
                     return Err("Invalid INDI rig config.".to_string());
+                }
+            }
+            Self::Simulator { id, name, fail_percent } => {
+                *id = id.trim().to_string();
+                *name = name.trim().to_string();
+                if id.is_empty() || name.is_empty() || *fail_percent > 100 {
+                    return Err("Invalid simulator rig config.".to_string());
                 }
             }
         }

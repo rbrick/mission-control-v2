@@ -45,6 +45,8 @@ enum Commands {
     Pair(PairArgs),
     /// Print or rotate the node bearer token
     Token(TokenArgs),
+    /// Run a throwaway node with a simulated rig, for trying the app without hardware
+    Simulate(SimulateArgs),
     /// Query status from a running node server
     Status(StatusArgs),
     /// Download and install the latest release in place of this executable
@@ -135,6 +137,62 @@ struct StatusArgs {
     port: u16,
     #[arg(long, env = "DISCOVERY_DIR", value_name = "DIR")]
     base_dir: Option<PathBuf>,
+}
+
+#[derive(Args, Debug, Clone)]
+struct SimulateArgs {
+    /// Port for the simulator node; differs from the real node's 3790 so both can run
+    #[arg(long, default_value_t = 3791)]
+    port: u16,
+    #[arg(long, default_value = "0.0.0.0")]
+    host: String,
+    /// Settings folder for the simulator node, kept apart from the real node's
+    #[arg(long, value_name = "DIR")]
+    base_dir: Option<PathBuf>,
+    /// Share of commands that go wrong on purpose, 0 to 100
+    #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=100))]
+    fail_percent: u8,
+}
+
+/// Starts a node whose only rig is the in-memory simulator. Its settings live in their own
+/// folder, so pairing, tokens and rigs never mix with the real node's, and it never updates
+/// itself.
+async fn run_simulate(args: SimulateArgs) -> Result<(), String> {
+    let base_dir = args
+        .base_dir
+        .clone()
+        .unwrap_or_else(|| default_node_dir().join("simulator"));
+    let mut config = load_node_config(&base_dir).await?;
+    let mut sim_rigs: Vec<RigConfig> = config
+        .observatory
+        .rigs
+        .iter()
+        .filter(|rig| matches!(rig, RigConfig::Simulator { .. }))
+        .cloned()
+        .collect();
+    if sim_rigs.is_empty() {
+        sim_rigs.push(RigConfig::Simulator {
+            id: "simulator".to_string(),
+            name: "Simulated Rig".to_string(),
+            fail_percent: 0,
+        });
+    }
+    for rig in &mut sim_rigs {
+        if let RigConfig::Simulator { fail_percent, .. } = rig {
+            *fail_percent = args.fail_percent;
+        }
+    }
+    config.observatory.default_rig_id = Some(sim_rigs[0].id().to_string());
+    config.observatory.rigs = sim_rigs;
+    config.observatory.auto_update = false;
+    discovery_node::config::save_node_config(&base_dir, config).await?;
+    run_serve(ServeArgs {
+        port: args.port,
+        host: args.host,
+        base_dir: Some(base_dir),
+        no_auto_detect: true,
+    })
+    .await
 }
 
 async fn read_existing_rigs_read_only(base_dir: &std::path::Path) -> Vec<RigConfig> {
@@ -457,6 +515,7 @@ async fn run_cli() -> Result<(), String> {
 
     match cmd {
         Commands::Serve(args) => run_serve(args).await,
+        Commands::Simulate(args) => run_simulate(args).await,
         #[cfg(windows)]
         Commands::Tray(args) => run_tray(args).await,
         #[cfg(windows)]

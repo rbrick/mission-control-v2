@@ -2,6 +2,7 @@ pub mod ekos;
 pub mod ascom;
 pub mod indi;
 pub mod nina;
+pub mod sim;
 
 use async_trait::async_trait;
 use serde::Serialize;
@@ -9,7 +10,7 @@ use serde::Serialize;
 use crate::planning::CameraSensor;
 use crate::session::SessionOutline;
 use crate::types::{
-    DeviceState, FlatPanelStatus, FocuserStatus, ObservatoryCapabilities, RotatorStatus,
+    DeviceState, FlatPanelStatus, FocuserStatus, MoveDirection, ObservatoryCapabilities, RotatorStatus,
     ObservatoryEquipmentCommand, ObservatoryGuiding, ObservatorySequence, Optics, RigSessionConfig,
     Site, Target,
 };
@@ -192,6 +193,16 @@ pub trait ObservatoryDriver: Send + Sync {
     async fn status(&self) -> Result<DriverStatus, DriverError>;
     async fn mount(&self, action: MountAction) -> Result<String, DriverError>;
     async fn equipment(&self, action: ObservatoryEquipmentCommand) -> Result<String, DriverError>;
+    /// Starts, keeps going, or stops a hand move of one mount axis at the mount's own manual
+    /// rate. The node calls this again about every 800 ms while the user holds the button and
+    /// with `moving: false` when they let go or the heartbeats stop.
+    async fn move_axis(&self, direction: MoveDirection, moving: bool) -> Result<(), DriverError> {
+        let _ = (direction, moving);
+        Err(DriverError::refused(
+            "move mount",
+            "This rig can't move the mount by hand.",
+        ))
+    }
     async fn read_sequence(&self) -> Result<serde_json::Value, DriverError>;
     /// Builds the sequence from the rig's session settings and loads it without starting. Returns
     /// the resolved night in plain words.
@@ -204,4 +215,35 @@ pub trait ObservatoryDriver: Send + Sync {
     async fn guiding(&self) -> Result<Option<ObservatoryGuiding>, DriverError>;
     async fn image(&self, index: usize) -> Result<Vec<u8>, DriverError>;
     async fn dispose(&self) {}
+}
+
+/// The fastest rate in an axis-rates list, in degrees per second. Accepts ASCOM Alpaca's
+/// `[{Minimum, Maximum}]`, a .NET tuple's `[{Item1, Item2}]` and a plain `[[min, max]]`.
+pub fn max_axis_rate(rates: &serde_json::Value) -> Option<f64> {
+    rates
+        .as_array()?
+        .iter()
+        .filter_map(|r| {
+            r.get("Maximum")
+                .or_else(|| r.get("Item2"))
+                .or_else(|| r.get(1))
+                .and_then(serde_json::Value::as_f64)
+        })
+        .filter(|m| m.is_finite() && *m > 0.0)
+        .reduce(f64::max)
+}
+
+#[cfg(test)]
+mod axis_rate_tests {
+    use super::max_axis_rate;
+    use serde_json::json;
+
+    #[test]
+    fn reads_each_axis_rate_shape() {
+        assert_eq!(max_axis_rate(&json!([{"Minimum": 0.0, "Maximum": 4.0}, {"Minimum": 0.0, "Maximum": 6.0}])), Some(6.0));
+        assert_eq!(max_axis_rate(&json!([{"Item1": 0.0, "Item2": 3.5}])), Some(3.5));
+        assert_eq!(max_axis_rate(&json!([[0.0, 2.0]])), Some(2.0));
+        assert_eq!(max_axis_rate(&json!([{}])), None);
+        assert_eq!(max_axis_rate(&json!(null)), None);
+    }
 }

@@ -324,6 +324,7 @@ pub fn rig_endpoint_signature(rig: &RigConfig) -> String {
         RigConfig::Nina { host, port, .. } => format!("nina:{}:{port}", normalize_host(host)),
         RigConfig::Ascom { base_url, .. } => format!("ascom:{}", normalize_base_url(base_url)),
         RigConfig::Indi { host, port, .. } => format!("indi:{}:{port}", normalize_host(host)),
+        RigConfig::Simulator { id, .. } => format!("simulator:{id}"),
     }
 }
 
@@ -827,6 +828,7 @@ pub fn is_loopback_rig(rig: &RigConfig) -> bool {
     };
     match rig {
         RigConfig::Nina { host, .. } | RigConfig::Indi { host, .. } => is_loopback_host(host),
+        RigConfig::Simulator { .. } => true,
         RigConfig::Ascom { base_url, .. } => reqwest::Url::parse(base_url)
             .ok()
             .and_then(|u| u.host_str().map(is_loopback_host))
@@ -1019,6 +1021,7 @@ pub fn format_rig_summary(rig: &RigConfig) -> String {
         RigConfig::Indi {
             name, host, port, ..
         } => format!("{name} [INDI {host}:{port}]"),
+        RigConfig::Simulator { name, fail_percent, .. } => format!("{name} [Simulator, {fail_percent}% failures]"),
     }
 }
 

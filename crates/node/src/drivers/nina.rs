@@ -11,7 +11,7 @@ use tokio::sync::{Mutex as AsyncMutex, Notify};
 
 use crate::drivers::{
     DriverCameraStatus, DriverError, DriverImageSummary, DriverMountStatus, DriverSequenceActivity,
-    DriverStatus, MountAction, ObservatoryDriver, SequenceRunAction, SideOfPier,
+    max_axis_rate, DriverStatus, MountAction, ObservatoryDriver, SequenceRunAction, SideOfPier,
 };
 use crate::planning::CameraSensor;
 use crate::session::{outline, resolve_session, Acquire, SessionEquipment, SessionOutline, SessionPlan};
@@ -20,7 +20,7 @@ use crate::types::{
     DomeManualAction, FilterWheelManualCommand, FlatCoverState, FlatPanelManualCommand,
     FlatPanelStatus, FocuserManualCommand, FocuserStatus, FocuserStepSizes, GuideRms, GuideStep,
     RotatorManualCommand, RotatorStatus,
-    GuiderManualCommand, ImageQueueSnapshot, MountManualAction, ObservatoryCapabilities,
+    GuiderManualCommand, ImageQueueSnapshot, MountManualAction, MoveDirection, ObservatoryCapabilities,
     ObservatoryEquipmentCommand, ObservatoryGuiding, ObservatoryImagePreviewState,
     ObservatoryImageResult, ObservatorySequence, ObservatorySessionStep, Optics, RigSessionConfig,
     SequenceExposure,
@@ -1249,11 +1249,48 @@ const NINA_EQUIPMENT: [(DeviceKind, &str, &str); 11] = [
     (DeviceKind::SafetyMonitor, "SafetyMonitor", "SafetyMonitorSettings"),
 ];
 
+type AxisSocket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// Hand-move speed when NINA doesn't tell us the mount's axis rates. The Advanced API sends
+/// them as .NET tuples, which its JSON writer turns into empty objects, so in practice this
+/// is what NINA rigs use until the plugin changes.
+const NINA_FALLBACK_MOVE_RATE_DEG_S: f64 = 1.0;
+
+/// Reads the plugin's one-line reply to a mount socket message.
+fn mount_socket_reply(operation: &str, text: &str) -> Result<(), DriverError> {
+    let body: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+    if body.get("Success").and_then(Value::as_bool) == Some(false) {
+        let detail = body
+            .get("Error")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("NINA refused the move");
+        return Err(DriverError::refused(operation, detail));
+    }
+    Ok(())
+}
+
+async fn next_socket_text(socket: &mut AxisSocket) -> Option<String> {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::Message;
+    while let Some(message) = socket.next().await {
+        match message {
+            Ok(Message::Text(text)) => return Some(text.to_string()),
+            Ok(Message::Close(_)) | Err(_) => return None,
+            Ok(_) => continue,
+        }
+    }
+    None
+}
+
 pub struct NinaDriver {
     base_url: String,
     root: String,
     http: reqwest::Client,
     sensor_width_px: Arc<Mutex<Option<f64>>>,
+    /// The plugin's `/v2/mount` socket, held open for the length of a hand move.
+    axis_socket: AsyncMutex<Option<AxisSocket>>,
 }
 
 impl NinaDriver {
@@ -1300,7 +1337,34 @@ impl NinaDriver {
             root,
             http,
             sensor_width_px: Arc::new(Mutex::new(None)),
+            axis_socket: AsyncMutex::new(None),
         }
+    }
+
+    fn mount_socket_url(&self) -> String {
+        let socket_base = if let Some(rest) = self.base_url.strip_prefix("https://") {
+            format!("wss://{rest}")
+        } else if let Some(rest) = self.base_url.strip_prefix("http://") {
+            format!("ws://{rest}")
+        } else {
+            format!("ws://{}", self.base_url)
+        };
+        format!("{socket_base}/v2/mount")
+    }
+
+    /// The mount's fastest manual rate on the axis this direction turns, like NINA's own
+    /// buttons use.
+    async fn manual_move_rate(&self, direction: MoveDirection) -> f64 {
+        let key = if direction.is_ra() {
+            "PrimaryAxisRates"
+        } else {
+            "SecondaryAxisRates"
+        };
+        self.call("read mount", "/equipment/mount/info")
+            .await
+            .ok()
+            .and_then(|info| info.get(key).and_then(max_axis_rate))
+            .unwrap_or(NINA_FALLBACK_MOVE_RATE_DEG_S)
     }
 
     async fn call_params(&self, operation: &str, path: &str, params: &[(&str, String)]) -> Result<Value, DriverError> {
@@ -1698,6 +1762,79 @@ impl ObservatoryDriver for NinaDriver {
         Ok(Self::value_to_string(resp))
     }
 
+    async fn move_axis(&self, direction: MoveDirection, moving: bool) -> Result<(), DriverError> {
+        use futures_util::SinkExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let operation = if moving { "move mount" } else { "stop mount move" };
+        let rate = if moving {
+            self.manual_move_rate(direction).await
+        } else {
+            0.0
+        };
+        let message = serde_json::json!({ "direction": direction.as_str(), "rate": rate }).to_string();
+        let mut socket = self.axis_socket.lock().await;
+        let mut last_error = String::new();
+        // One retry: a socket left over from an earlier move may have gone stale.
+        for _ in 0..2 {
+            if socket.is_none() {
+                let url = self.mount_socket_url();
+                let opened = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    tokio_tungstenite::connect_async(url.as_str()),
+                )
+                .await;
+                match opened {
+                    Ok(Ok((ws, _))) => *socket = Some(ws),
+                    Ok(Err(err)) => {
+                        return Err(DriverError::unreachable(
+                            operation,
+                            format!("Could not open NINA's mount socket at {url} ({err}). Is the Advanced API plugin up to date?"),
+                        ))
+                    }
+                    Err(_) => {
+                        return Err(DriverError::unreachable(
+                            operation,
+                            format!("NINA's mount socket at {url} did not answer."),
+                        ))
+                    }
+                }
+            }
+            let Some(ws) = socket.as_mut() else { continue };
+            if let Err(err) = ws.send(Message::Text(message.clone().into())).await {
+                *socket = None;
+                last_error = err.to_string();
+                continue;
+            }
+            let result = match tokio::time::timeout(Duration::from_secs(3), next_socket_text(ws)).await {
+                Ok(Some(text)) => mount_socket_reply(operation, &text),
+                Ok(None) => {
+                    *socket = None;
+                    last_error = "the socket closed".to_string();
+                    continue;
+                }
+                Err(_) => {
+                    // A late reply would be read as the answer to the next message.
+                    *socket = None;
+                    return Err(DriverError::unreachable(
+                        operation,
+                        "NINA's mount socket did not answer.",
+                    ));
+                }
+            };
+            if !moving {
+                if let Some(mut ws) = socket.take() {
+                    let _ = ws.close(None).await;
+                }
+            }
+            return result;
+        }
+        Err(DriverError::unreachable(
+            operation,
+            format!("Lost NINA's mount socket ({last_error})."),
+        ))
+    }
+
     async fn equipment(&self, command: ObservatoryEquipmentCommand) -> Result<String, DriverError> {
         let resp = match command {
             ObservatoryEquipmentCommand::Device { kind, action } => {
@@ -1710,6 +1847,12 @@ impl ObservatoryDriver for NinaDriver {
                     &format!("/equipment/{}/{act}", device_slug(kind)),
                 )
                 .await?
+            }
+            ObservatoryEquipmentCommand::MountMove { .. } => {
+                return Err(DriverError::refused(
+                    "move mount",
+                    "Hand moves go through the node's move relay, not the driver.",
+                ))
             }
             ObservatoryEquipmentCommand::Mount { action } => match action {
                 MountManualAction::TrackingOn => {

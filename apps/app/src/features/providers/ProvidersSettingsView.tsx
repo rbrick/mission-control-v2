@@ -114,7 +114,7 @@ export function ProvidersSettingsView({ currentRigId }: { readonly currentRigId?
     const id = (newId.trim() || `${newProvider}-${rigs.length + 1}`)
       .toLowerCase()
       .replace(/[^a-z0-9-_]/g, "-");
-    const name = newName.trim() || `${newProvider.toUpperCase()} Rig`;
+    const name = newName.trim() || (newProvider === "simulator" ? "Simulated Rig" : `${newProvider.toUpperCase()} Rig`);
     if (rigs.some((r) => r.id === id)) {
       setFeedback({ ok: false, text: `A rig with id "${id}" already exists.` });
       return;
@@ -137,6 +137,8 @@ export function ProvidersSettingsView({ currentRigId }: { readonly currentRigId?
         profileId: ninaProfileId.trim(),
         autoStart: ninaAutoStart,
       };
+    } else if (newProvider === "simulator") {
+      nextRig = { id, name, provider: "simulator", failPercent: 0 };
     } else if (newProvider === "ascom") {
       if (!ascomUrl.trim()) {
         setFeedback({ ok: false, text: "Enter the ASCOM Alpaca base URL." });
@@ -312,7 +314,9 @@ export function ProvidersSettingsView({ currentRigId }: { readonly currentRigId?
                     ) : null}
                   </View>
                   <Text className="text-xs text-muted-foreground" numberOfLines={1}>
-                    {rig.provider === "ascom"
+                    {rig.provider === "simulator"
+                      ? `Simulated · ${rig.failPercent}% of commands fail`
+                      : rig.provider === "ascom"
                       ? rig.baseUrl
                       : `${rig.host}:${rig.port}`}
                   </Text>
@@ -335,14 +339,14 @@ export function ProvidersSettingsView({ currentRigId }: { readonly currentRigId?
 
           <Text className="text-sm font-semibold">Add Provider Rig</Text>
           <View className="flex-row gap-2">
-            {(["nina", "ascom", "indi"] as const).map((kind) => (
+            {(["nina", "ascom", "indi", "simulator"] as const).map((kind) => (
               <Button
                 key={kind}
                 variant={newProvider === kind ? "default" : "outline"}
                 size="sm"
                 onPress={() => setNewProvider(kind)}
               >
-                <Text>{kind === "ascom" ? "ASCOM Alpaca" : kind.toUpperCase()}</Text>
+                <Text>{kind === "ascom" ? "ASCOM Alpaca" : kind === "simulator" ? "Simulator" : kind.toUpperCase()}</Text>
               </Button>
             ))}
           </View>
@@ -434,6 +438,10 @@ export function ProvidersSettingsView({ currentRigId }: { readonly currentRigId?
                 <Switch checked={ninaAutoStart} onCheckedChange={setNinaAutoStart} />
               </View>
             </View>
+          ) : newProvider === "simulator" ? (
+            <Text className="text-xs text-muted-foreground">
+              A pretend rig inside the node, for trying the app without touching real equipment. Edit it afterwards to make some commands fail on purpose.
+            </Text>
           ) : newProvider === "ascom" ? (
             <View className="gap-1.5">
               <Label>ASCOM Alpaca Base URL</Label>

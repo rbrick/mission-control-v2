@@ -1,4 +1,4 @@
-import { KeyRound, Plug, Server } from "lucide-react-native";
+import { FlaskConical, KeyRound, Plug, Server } from "lucide-react-native";
 import * as React from "react";
 import { View } from "react-native";
 
@@ -19,7 +19,7 @@ import { useNode } from "../../state/nodeContext";
 
 /** Pairs this app with a Discovery server. */
 export function ConnectCard() {
-  const { suggestedOriginUrl, autoConnectError, connect } = useNode();
+  const { suggestedOriginUrl, autoConnectError, connect, startSimulator } = useNode();
   const [baseUrl, setBaseUrl] = React.useState(() => suggestedOriginUrl ?? "http://127.0.0.1:3780");
   const [token, setToken] = React.useState("");
   const [busy, setBusy] = React.useState(false);
@@ -124,6 +124,19 @@ export function ConnectCard() {
             <Plug size={15} color="#18181b" />
             <Text>{busy ? "Connecting..." : "Connect"}</Text>
           </Button>
+
+          <View className="flex-row items-center gap-3 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3">
+            <FlaskConical size={16} color="#f59e0b" />
+            <View className="flex-1">
+              <Text className="text-xs font-medium text-foreground">No rig handy?</Text>
+              <Text className="mt-0.5 text-xs text-muted-foreground">
+                Simulate mode runs a pretend rig inside the app, with no server or equipment.
+              </Text>
+            </View>
+            <Button variant="outline" size="sm" disabled={busy} onPress={() => void startSimulator()}>
+              <Text>Try it</Text>
+            </Button>
+          </View>
 
           <View className="rounded-lg border border-border bg-muted/50 p-3">
             <Text className="text-xs font-medium text-foreground">Quick start</Text>
