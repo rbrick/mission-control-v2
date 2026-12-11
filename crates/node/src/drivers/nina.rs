@@ -1156,13 +1156,14 @@ impl ObservatoryImageQueue {
                 .unwrap_or_default();
             let key = frame_key(index, &taken_at);
 
-            if let Some(bytes) = guard.touch_cached(&key) {
+            if retry {
+                guard.cache.remove(&key);
+                guard.cache_order.retain(|cached| cached != &key);
+                guard.failed.remove(&key);
+            } else if let Some(bytes) = guard.touch_cached(&key) {
                 return ObservatoryImageResult::Ready {
                     jpeg_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
                 };
-            }
-            if retry {
-                guard.failed.remove(&key);
             } else if let Some(detail) = guard.failed.get(&key) {
                 return ObservatoryImageResult::Failed {
                     detail: detail.clone(),
@@ -1981,6 +1982,12 @@ impl ObservatoryDriver for NinaDriver {
         let bytes = resp.bytes().await.map_err(|_| {
             DriverError::unreachable("read image", "NINA's image download was cut off.")
         })?;
+        if !bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+            return Err(DriverError::refused(
+                "read image",
+                format!("NINA did not return a JPEG preview for image {index}."),
+            ));
+        }
         Ok(bytes.to_vec())
     }
 }
@@ -2289,8 +2296,11 @@ mod tests {
 
     #[tokio::test]
     async fn image_queue_caches_and_prioritizes_frames() {
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let fetch_reads = Arc::clone(&reads);
         let queue = ObservatoryImageQueue::with_options(
-            Arc::new(|idx| {
+            Arc::new(move |idx| {
+                fetch_reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 Box::pin(async move { Ok(format!("jpeg-{idx}").into_bytes()) })
             }),
             8,
@@ -2326,6 +2336,15 @@ mod tests {
             }
             other => panic!("expected Ready, got {other:?}"),
         }
+        assert_eq!(reads.load(std::sync::atomic::Ordering::Relaxed), 1);
+        let _ = queue.request(0, true).await;
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while reads.load(std::sync::atomic::Ordering::Relaxed) < 2 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("retry should fetch the frame again");
         queue.dispose();
     }
 

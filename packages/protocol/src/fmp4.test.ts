@@ -131,6 +131,19 @@ describe("createFmp4Muxer", () => {
     expect(muxer.push({ timestamp: 0, keyframe: false, data: annexB(slice) })).toEqual([]);
   });
 
+  it("can emit the first exposure before the next frame arrives", () => {
+    const muxer = createFmp4Muxer();
+    expect(muxer.push({ timestamp: 0, keyframe: true, data: annexB(sps720, pps, idr) }))
+      .toMatchObject([{ type: "init" }]);
+    expect(muxer.flush()).toMatchObject([{ type: "media", keyframe: true }]);
+    expect(muxer.flush()).toEqual([]);
+
+    const sixtySeconds = 60 * 90_000;
+    expect(muxer.push({ timestamp: sixtySeconds, keyframe: false, data: annexB(slice) }))
+      .toEqual([]);
+    expect(muxer.flush()).toMatchObject([{ type: "media", keyframe: false }]);
+  });
+
   it("emits an init segment, then each frame once the next one times it", () => {
     const muxer = createFmp4Muxer();
     const first = muxer.push({

@@ -66,7 +66,6 @@ impl Drop for StreamSubscriberGuard {
 
 struct SharedCameraFeed {
     codec: Arc<RwLock<Option<String>>>,
-    codec_notify: Arc<Notify>,
     group: Arc<RwLock<Vec<IndexedUnit>>>,
     tx: broadcast::Sender<IndexedUnit>,
     active_count: Arc<Mutex<usize>>,
@@ -667,7 +666,13 @@ impl CameraManager {
             _job: job,
         });
 
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        // The managed ZWO source may need to finish an exposure before RTSP is ready.
+        let exposure_wait = if settings.camera_server.camera == CameraServerMode::Zwo {
+            Duration::from_millis(settings.camera_server.max_exposure_ms)
+        } else {
+            Duration::ZERO
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15) + exposure_wait;
         while tokio::time::Instant::now() < deadline {
             if !self.is_managed_running().await {
                 break;
@@ -735,6 +740,14 @@ impl CameraManager {
                 ),
             };
         }
+        let feed = self.feeds.lock().await.get(&url).cloned();
+        if let Some(feed) = feed.filter(|f| !f.dead.load(std::sync::atomic::Ordering::Relaxed)) {
+            return ObservatoryPierCameraState {
+                state: PierCameraStateKind::Online,
+                codec: feed.codec.read().await.clone(),
+                detail: None,
+            };
+        }
         match rtsp::probe(&url).await {
             Ok(codec) => ObservatoryPierCameraState {
                 state: PierCameraStateKind::Online,
@@ -778,7 +791,6 @@ impl CameraManager {
             } else {
                 let mut session = rtsp::play(&url).await?;
                 let codec = Arc::new(RwLock::new(session.initial_codec));
-                let codec_notify = Arc::new(Notify::new());
                 let group = Arc::new(RwLock::new(Vec::<IndexedUnit>::new()));
                 let (tx, _) = broadcast::channel(SUBSCRIBER_BUFFER);
                 let active_count = Arc::new(Mutex::new(0usize));
@@ -786,7 +798,6 @@ impl CameraManager {
                 let dead = Arc::new(std::sync::atomic::AtomicBool::new(false));
 
                 let f_codec = Arc::clone(&codec);
-                let f_codec_notify = Arc::clone(&codec_notify);
                 let f_group = Arc::clone(&group);
                 let f_tx = tx.clone();
                 let f_active = Arc::clone(&active_count);
@@ -816,7 +827,6 @@ impl CameraManager {
                                     Some(Ok((units, next_codec))) => {
                                         if let Some(c) = next_codec {
                                             *f_codec.write().await = Some(c);
-                                            f_codec_notify.notify_waiters();
                                         }
                                         let mut g = f_group.write().await;
                                         for unit in units {
@@ -842,7 +852,6 @@ impl CameraManager {
 
                 let created = Arc::new(SharedCameraFeed {
                     codec,
-                    codec_notify,
                     group,
                     tx,
                     active_count,
@@ -864,15 +873,7 @@ impl CameraManager {
             active_count: Arc::clone(&feed.active_count),
         };
         let rx = feed.tx.subscribe();
-        let notified = feed.codec_notify.notified();
-        tokio::pin!(notified);
-        let current_codec = feed.codec.read().await.clone();
-        let codec = if current_codec.is_some() {
-            current_codec
-        } else {
-            let _ = tokio::time::timeout(Duration::from_secs(15), notified).await;
-            feed.codec.read().await.clone()
-        };
+        let codec = feed.codec.read().await.clone();
         let replay = feed.group.read().await.clone();
 
         Ok(CameraStreamSubscription {

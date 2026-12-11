@@ -371,7 +371,7 @@ async fn image_handler(
     };
     let retry = params.get("retry").map(String::as_str) == Some("1");
     match state.rig.image(index, rig_id_param(&params), retry).await {
-        Ok(res) => json_ok(res),
+        Ok(res) => ([(header::CACHE_CONTROL, "no-store")], json_ok(res)).into_response(),
         Err(err) => driver_error_response(err),
     }
 }
@@ -619,8 +619,16 @@ async fn handle_camera_socket(mut socket: WebSocket, rig: Arc<RigService>) {
         }
     }
 
+    let mut keepalive = tokio::time::interval(std::time::Duration::from_secs(15));
+    keepalive.tick().await;
+    let mut wait_for_keyframe = last_index == 0;
     loop {
         tokio::select! {
+            _ = keepalive.tick() => {
+                if socket.send(Message::Ping(Default::default())).await.is_err() {
+                    break;
+                }
+            }
             recv_res = sub.rx.recv() => {
                 match recv_res {
                     Ok(item) => {
@@ -628,12 +636,18 @@ async fn handle_camera_socket(mut socket: WebSocket, rig: Arc<RigService>) {
                             continue;
                         }
                         last_index = item.index;
+                        if wait_for_keyframe && !item.unit.keyframe {
+                            continue;
+                        }
+                        wait_for_keyframe = false;
                         let frame = encode_observatory_camera_frame(&item.unit);
                         if socket.send(Message::Binary(frame.into())).await.is_err() {
                             break;
                         }
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        wait_for_keyframe = true;
+                    }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => {
                         close_ws_with(socket, 4503, "camera unavailable").await;
                         break;

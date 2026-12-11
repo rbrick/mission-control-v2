@@ -13,9 +13,11 @@ export function useFrameImage(
   client: DiscoveryClient | null,
   rigId: string | undefined,
   index: number | undefined,
-): { readonly image: FrameImage | null; readonly retry: () => void } {
+  takenAt?: string,
+): { readonly image: FrameImage | null; readonly retry: () => void; readonly onDecodeError: () => void } {
   const [image, setImage] = React.useState<FrameImage | null>(null);
   const [retryNonce, setRetryNonce] = React.useState(0);
+  const handledRetry = React.useRef(0);
 
   React.useEffect(() => {
     if (!client || index === undefined) {
@@ -24,8 +26,9 @@ export function useFrameImage(
     }
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let retry = retryNonce > 0;
-    setImage((prev) => (prev?.state === "ready" ? prev : { state: "loading", label: "Loading frame…" }));
+    let retry = retryNonce !== handledRetry.current;
+    handledRetry.current = retryNonce;
+    setImage({ state: "loading", label: "Loading frame…" });
     const load = () => {
       void client
         .image(index, { rigId, retry, signal: abort.signal })
@@ -35,9 +38,7 @@ export function useFrameImage(
           if (res.status === "ready") setImage({ state: "ready", uri: `data:image/jpeg;base64,${res.jpegBase64}` });
           else if (res.status === "failed") setImage({ state: "failed", label: res.detail });
           else {
-            setImage((prev) =>
-              prev?.state === "ready" ? prev : { state: "loading", label: `Rendering (${res.queuePosition}/${res.queueLength})…` },
-            );
+            setImage({ state: "loading", label: `Rendering (${res.queuePosition}/${res.queueLength})…` });
             timer = setTimeout(load, QUEUE_POLL_MS);
           }
         })
@@ -50,7 +51,15 @@ export function useFrameImage(
       abort.abort();
       if (timer) clearTimeout(timer);
     };
-  }, [client, rigId, index, retryNonce]);
+  }, [client, rigId, index, takenAt, retryNonce]);
 
-  return { image, retry: () => setRetryNonce((n) => n + 1) };
+  return {
+    image,
+    retry: () => setRetryNonce((n) => n + 1),
+    onDecodeError: () => setImage((current) =>
+      current === image && current?.state === "ready"
+        ? { state: "failed", label: "Could not decode the frame preview." }
+        : current,
+    ),
+  };
 }

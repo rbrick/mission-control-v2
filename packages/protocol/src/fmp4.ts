@@ -33,10 +33,8 @@ const u64 = (value: number) => concat([u32(Math.floor(value / 0x1_0000_0000)), u
 const ascii = (text: string) => Uint8Array.from(text, (char) => char.charCodeAt(0));
 const zeros = (count: number) => new Uint8Array(count);
 
-const box = (type: string, ...payload: ReadonlyArray<Uint8Array>) => {
-  const body = concat(payload);
-  return concat([u32(8 + body.byteLength), ascii(type), body]);
-};
+const box = (type: string, ...payload: ReadonlyArray<Uint8Array>) =>
+  concat([u32(payload.reduce((size, part) => size + part.byteLength, 8)), ascii(type), ...payload]);
 const fullBox = (
   type: string,
   version: number,
@@ -341,6 +339,8 @@ export const createFmp4Muxer = () => {
   };
 
   return {
+    // Slow cameras may take another exposure before sending the next timestamp.
+    flush: () => flush(undefined),
     push(frame: ObservatoryCameraFrame): Fmp4Output[] {
       const outputs: Fmp4Output[] = [];
       const samples: Uint8Array[] = [];

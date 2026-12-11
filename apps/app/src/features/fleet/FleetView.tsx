@@ -28,7 +28,7 @@ function LastFrame({ rig }: { readonly rig: FleetRig }) {
   );
   // A rig that isn't imaging has nothing new to show, so look at the pier instead.
   const pierCam = !rig.error && rig.status?.pierCamera.state === "online" && !rig.status.sequence?.running;
-  const { image } = useFrameImage(rig.client, rig.rigId, pierCam ? undefined : last?.index);
+  const { image, onDecodeError } = useFrameImage(rig.client, rig.rigId, pierCam ? undefined : last?.index, last?.takenAt);
 
   return (
     <View className="overflow-hidden bg-black" style={{ aspectRatio: FRAME_ASPECT }}>
@@ -46,10 +46,11 @@ function LastFrame({ rig }: { readonly rig: FleetRig }) {
             src={image.uri}
             alt={last?.targetName || rig.name}
             decoding="async"
+            onError={onDecodeError}
             style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
           />
         ) : (
-          <Image source={{ uri: image.uri }} resizeMode="cover" style={{ width: "100%", height: "100%" }} />
+          <Image source={{ uri: image.uri }} onError={onDecodeError} resizeMode="cover" style={{ width: "100%", height: "100%" }} />
         )
       ) : (
         <View className="flex-1 items-center justify-center gap-2">

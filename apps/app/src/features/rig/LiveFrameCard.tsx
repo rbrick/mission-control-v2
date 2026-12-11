@@ -24,7 +24,7 @@ const MODES: ReadonlyArray<{ id: StageMode; label: string; Icon: typeof Video }>
 function LatestFrame({ status }: { readonly status: ObservatoryStatus }) {
   const { client, activeRigId } = useNode();
   const last = status.recentImages?.at(-1);
-  const { image, retry } = useFrameImage(client, activeRigId, last?.index);
+  const { image, retry, onDecodeError } = useFrameImage(client, activeRigId, last?.index, last?.takenAt);
 
   return (
     <View className="flex-1 bg-black">
@@ -34,10 +34,11 @@ function LatestFrame({ status }: { readonly status: ObservatoryStatus }) {
             src={image.uri}
             alt={last?.targetName || "Latest frame"}
             decoding="async"
+            onError={onDecodeError}
             style={{ width: "100%", height: "100%", objectFit: "contain", display: "block" }}
           />
         ) : (
-          <Image source={{ uri: image.uri }} resizeMode="contain" style={{ width: "100%", height: "100%" }} />
+          <Image source={{ uri: image.uri }} onError={onDecodeError} resizeMode="contain" style={{ width: "100%", height: "100%" }} />
         )
       ) : (
         <View className="flex-1 items-center justify-center gap-2 px-6">

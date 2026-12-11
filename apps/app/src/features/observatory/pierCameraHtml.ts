@@ -139,7 +139,8 @@ export function buildPierCameraHtml(backgroundHex = "#09090b"): string {
         return;
       }
       sourceBuffer = mediaSource.addSourceBuffer(mime);
-      sourceBuffer.mode = "segments";
+      // Keep sparse exposures contiguous even when their RTP timestamps are far apart.
+      sourceBuffer.mode = "sequence";
       sourceBuffer.addEventListener("updateend", pump);
       sourceBuffer.addEventListener("error", function () {
         post({ type: "state", state: "error" });

@@ -34,6 +34,7 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
     setState("connecting");
     const abort = new AbortController();
     const muxer = createFmp4Muxer();
+    let frameTimer: ReturnType<typeof setTimeout> | undefined;
     let currentCodec = "avc1.42C01F";
     lastInitRef.current = null;
     webViewReadyRef.current = false;
@@ -73,7 +74,9 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
             } else if (event.type === "closed") {
               if (event.code !== 1000) setState("error");
             } else if (event.type === "frame") {
+              clearTimeout(frameTimer);
               pushOutputs(muxer.push(event.value));
+              frameTimer = setTimeout(() => pushOutputs(muxer.flush()), 150);
             }
           },
         });
@@ -83,6 +86,7 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
     })();
 
     return () => {
+      clearTimeout(frameTimer);
       abort.abort();
     };
   }, [resolveStreamUrl, rigId, attempt]);

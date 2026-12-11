@@ -20,8 +20,10 @@ const MAX_LATENCY_SEC = 1;
 const KEEP_BEHIND_SEC = 10;
 const MAX_QUEUED_SEGMENTS = 90;
 const MIN_SEEK_INTERVAL_MS = 1000;
-/** Longer than the 60 s max pier-camera exposure so long first exposures never time out. */
-const CONNECT_TIMEOUT_MS = 75_000;
+const CONNECT_TIMEOUT_MS = 90_000;
+const FRAME_FLUSH_MS = 150;
+// The camera can expose for 60 s, then needs time to read out and buffer video for playback.
+const FIRST_FRAME_TIMEOUT_MS = 90_000;
 
 const MediaSourceType: typeof MediaSource | undefined =
   (globalThis as { ManagedMediaSource?: typeof MediaSource }).ManagedMediaSource ??
@@ -43,15 +45,16 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
     const abort = new AbortController();
     let objectUrl: string | null = null;
     let connectTimer: ReturnType<typeof setTimeout> | undefined;
+    let frameTimer: ReturnType<typeof setTimeout> | undefined;
+    let setupTimer: ReturnType<typeof setTimeout> | undefined;
 
     // Defer MediaSource/decoder setup by one frame so the page paints before WebView2 initializes H.264.
-    const rafId = requestAnimationFrame(() => {
+    const start = () => {
       if (abort.signal.aborted) return;
       const mediaSource = new MediaSourceType();
       objectUrl = URL.createObjectURL(mediaSource);
       video.disableRemotePlayback = true;
       video.src = objectUrl;
-      void video.play().catch(() => undefined);
       const muxer = createFmp4Muxer();
       const queue: Fmp4Output[] = [];
       let sourceBuffer: SourceBuffer | undefined;
@@ -69,9 +72,13 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
         abort.abort();
       };
 
-      connectTimer = setTimeout(() => {
-        if (!streaming) failStream("Timed out waiting for first pier camera frame.");
-      }, CONNECT_TIMEOUT_MS);
+      const waitFor = (timeout: number, reason: string) => {
+        clearTimeout(connectTimer);
+        connectTimer = setTimeout(() => {
+          if (!streaming) failStream(reason);
+        }, timeout);
+      };
+      waitFor(CONNECT_TIMEOUT_MS, "Timed out connecting to the pier camera.");
 
       const pump = () => {
         if (abort.signal.aborted || mediaSource.readyState !== "open") return;
@@ -111,12 +118,13 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
               lastSeekAt = now;
               video.currentTime = lastStart;
             } else if (
+              streaming &&
               !video.seeking &&
               end - video.currentTime > MAX_LATENCY_SEC &&
               now - lastSeekAt >= MIN_SEEK_INTERVAL_MS
             ) {
               lastSeekAt = now;
-              video.currentTime = Math.max(lastStart, end - 0.1);
+              video.currentTime = Math.max(lastStart, end - 0.25);
             }
             if (video.currentTime - firstStart > KEEP_BEHIND_SEC * 2) {
               sourceBuffer.remove(firstStart, video.currentTime - KEEP_BEHIND_SEC);
@@ -124,9 +132,21 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
             }
           }
           const next = queue.shift();
-          if (next !== undefined) sourceBuffer.appendBuffer(next.data);
-          if (video.paused && video.readyState >= 1) {
-            void video.play().catch(() => undefined);
+          if (next === undefined) return;
+          // Replay can arrive in a burst. Batch media to avoid an update cycle per frame.
+          let count = 0;
+          while (count < 7 && next.type === "media" && queue[count]?.type === "media") count++;
+          if (count === 0) {
+            sourceBuffer.appendBuffer(next.data);
+          } else {
+            const parts = [next, ...queue.splice(0, count)];
+            const batch = new Uint8Array(parts.reduce((size, part) => size + part.data.byteLength, 0));
+            let offset = 0;
+            for (const part of parts) {
+              batch.set(part.data, offset);
+              offset += part.data.byteLength;
+            }
+            sourceBuffer.appendBuffer(batch);
           }
         } catch (cause) {
           failStream(`appendBuffer failed: ${String(cause)}`);
@@ -177,6 +197,7 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
                 clearTimeout(connectTimer);
                 setFailureReason(`Camera stream error (${event.code})`);
                 setState(event.code === "connection" ? "error" : "unsupported");
+                abort.abort();
                 return;
               }
               if (event.type === "closed") {
@@ -190,24 +211,34 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
                   clearTimeout(connectTimer);
                   setState("unsupported");
                   abort.abort();
+                } else if (!streaming) {
+                  waitFor(FIRST_FRAME_TIMEOUT_MS, "Timed out waiting for first pier camera frame.");
                 }
                 return;
               }
+              clearTimeout(frameTimer);
               enqueue(muxer.push(event.value));
+              frameTimer = setTimeout(() => enqueue(muxer.flush()), FRAME_FLUSH_MS);
             },
           });
         } catch (cause) {
           failStream(`resolveStreamUrl failed: ${String(cause)}`);
         }
       })();
+    };
+    const rafId = requestAnimationFrame(() => {
+      setupTimer = setTimeout(start, 0);
     });
 
     return () => {
       cancelAnimationFrame(rafId);
-      if (connectTimer !== undefined) clearTimeout(connectTimer);
+      clearTimeout(setupTimer);
+      clearTimeout(connectTimer);
+      clearTimeout(frameTimer);
       abort.abort();
       video.pause();
       video.removeAttribute("src");
+      video.load();
       if (objectUrl !== null) URL.revokeObjectURL(objectUrl);
     };
   }, [resolveStreamUrl, rigId, attempt]);
