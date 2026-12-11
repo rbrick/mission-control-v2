@@ -611,7 +611,7 @@ async fn handle_camera_socket(mut socket: WebSocket, rig: Arc<RigService>) {
     }
 
     let mut last_index = 0u64;
-    for item in sub.replay {
+    for item in std::mem::take(&mut sub.replay) {
         last_index = item.index;
         let frame = encode_observatory_camera_frame(&item.unit);
         if socket.send(Message::Binary(frame.into())).await.is_err() {
@@ -621,10 +621,22 @@ async fn handle_camera_socket(mut socket: WebSocket, rig: Arc<RigService>) {
 
     let mut keepalive = tokio::time::interval(std::time::Duration::from_secs(15));
     keepalive.tick().await;
+    // Allow the maximum 60-second exposure plus sensor readout and delivery.
+    let frame_timeout = std::time::Duration::from_secs(90);
+    let next_frame = tokio::time::sleep(frame_timeout);
+    tokio::pin!(next_frame);
     let mut wait_for_keyframe = last_index == 0;
     loop {
         tokio::select! {
+            _ = &mut next_frame => {
+                close_ws_with(socket, 4503, "Pier camera stopped sending frames.").await;
+                break;
+            }
             _ = keepalive.tick() => {
+                if sub.is_closed() {
+                    close_ws_with(socket, 4503, "Pier camera RTSP connection ended.").await;
+                    break;
+                }
                 if socket.send(Message::Ping(Default::default())).await.is_err() {
                     break;
                 }
@@ -640,6 +652,7 @@ async fn handle_camera_socket(mut socket: WebSocket, rig: Arc<RigService>) {
                             continue;
                         }
                         wait_for_keyframe = false;
+                        next_frame.as_mut().reset(tokio::time::Instant::now() + frame_timeout);
                         let frame = encode_observatory_camera_frame(&item.unit);
                         if socket.send(Message::Binary(frame.into())).await.is_err() {
                             break;

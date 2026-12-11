@@ -19,13 +19,14 @@ export interface PierCameraPlayerProps {
 
 const MAX_LATENCY_SEC = 1;
 const KEEP_BEHIND_SEC = 10;
-const MAX_QUEUED_SEGMENTS = 90;
+const MAX_QUEUED_SEGMENTS = 16;
 const MIN_SEEK_INTERVAL_MS = 1000;
 const CONNECT_TIMEOUT_MS = 90_000;
 const FRAME_FLUSH_MS = 150;
 // The camera can expose for 60 s, then needs time to read out and buffer video for playback.
 const FIRST_FRAME_TIMEOUT_MS = 90_000;
 const DECODER_TIMEOUT_MS = 15_000;
+const PRESENTATION_TIMEOUT_MS = 75_000;
 
 const managedMediaSource = (globalThis as { ManagedMediaSource?: typeof MediaSource }).ManagedMediaSource;
 const MediaSourceType: typeof MediaSource | undefined = isDesktopShell()
@@ -50,6 +51,8 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
     let connectTimer: ReturnType<typeof setTimeout> | undefined;
     let frameTimer: ReturnType<typeof setTimeout> | undefined;
     let setupTimer: ReturnType<typeof setTimeout> | undefined;
+    let presentationTimer: ReturnType<typeof setInterval> | undefined;
+    let presentationCallback: number | undefined;
 
     // Defer MediaSource/decoder setup by one frame so the page paints before WebView2 initializes H.264.
     const start = () => {
@@ -67,11 +70,16 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
       let waitForKeyframe = false;
       let lastSeekAt = 0;
       let streaming = false;
+      let lastPacketAt = 0;
+      let sparseStream = false;
+      let lastPresentedAt = 0;
+      let bufferedEnd = 0;
 
       const failStream = (reason?: string) => {
         if (abort.signal.aborted) return;
         clearTimeout(connectTimer);
         clearTimeout(frameTimer);
+        clearInterval(presentationTimer);
         if (reason) {
           console.warn("[pier-cam]", reason);
           setFailureReason(reason);
@@ -121,8 +129,26 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
             const firstStart = buffered.start(0);
             const lastStart = buffered.start(buffered.length - 1);
             const end = buffered.end(buffered.length - 1);
+            const previousEnd = bufferedEnd;
+            bufferedEnd = end;
             const now = Date.now();
-            if (!video.seeking && video.currentTime < lastStart) {
+            if (
+              desktop &&
+              streaming &&
+              sparseStream &&
+              !video.seeking &&
+              now - lastSeekAt >= MIN_SEEK_INTERVAL_MS &&
+              video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA &&
+              previousEnd > 0 &&
+              end > previousEnd &&
+              video.currentTime >= previousEnd - 0.05 &&
+              video.currentTime < end
+            ) {
+              // A long exposure often leaves playback waiting at the previous sample's end.
+              video.currentTime = Math.max(lastStart, previousEnd + (end - previousEnd) / 2);
+              lastSeekAt = now;
+              void video.play().catch(() => undefined);
+            } else if (!video.seeking && video.currentTime < lastStart) {
               lastSeekAt = now;
               video.currentTime = lastStart;
             } else if (
@@ -191,10 +217,27 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
       };
 
       mediaSource.addEventListener("sourceopen", pump, { signal: abort.signal });
+      if (desktop && typeof video.requestVideoFrameCallback === "function") {
+        const presented = () => {
+          if (abort.signal.aborted) return;
+          lastPresentedAt = Date.now();
+          presentationCallback = video.requestVideoFrameCallback(presented);
+        };
+        presentationCallback = video.requestVideoFrameCallback(presented);
+        document.addEventListener("visibilitychange", () => {
+          if (!document.hidden) lastPresentedAt = Date.now();
+        }, { signal: abort.signal });
+        presentationTimer = setInterval(() => {
+          if (!document.hidden && streaming && lastPacketAt - lastPresentedAt > PRESENTATION_TIMEOUT_MS) {
+            failStream("Pier camera frames are arriving, but the desktop player stopped displaying them.");
+          }
+        }, 5_000);
+      }
       video.addEventListener(
         "loadeddata",
         () => {
           streaming = true;
+          lastPresentedAt = Date.now();
           clearTimeout(connectTimer);
           setState("streaming");
         },
@@ -239,6 +282,9 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
                 }
                 return;
               }
+              const receivedAt = Date.now();
+              sparseStream = lastPacketAt > 0 && receivedAt - lastPacketAt >= MIN_SEEK_INTERVAL_MS;
+              lastPacketAt = receivedAt;
               clearTimeout(frameTimer);
               enqueue(muxer.push(event.value));
               if (!abort.signal.aborted) {
@@ -260,6 +306,8 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
       clearTimeout(setupTimer);
       clearTimeout(connectTimer);
       clearTimeout(frameTimer);
+      clearInterval(presentationTimer);
+      if (presentationCallback !== undefined) video.cancelVideoFrameCallback(presentationCallback);
       abort.abort();
       if (objectUrl !== null) {
         video.pause();

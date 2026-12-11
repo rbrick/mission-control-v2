@@ -28,21 +28,30 @@ const ASTROCAM_REPO: &str = "rcw-io/astrocam-rtsp";
 const ASTROCAM_VERSION: &str = "0.2.5";
 const ASTROCAM_WINDOWS_X64_SHA256: &str =
     "db99b09e83a8358d714cf96e57438ec1ef732a276b685d4020eccfe23db294f3";
-const SUBSCRIBER_BUFFER: usize = 256;
-const MAX_CACHED_UNITS: usize = 600;
+const SUBSCRIBER_BUFFER: usize = 16;
+const MAX_CACHED_UNITS: usize = 16;
+const MAX_REPLAY_AGE: Duration = Duration::from_secs(5);
 const IDLE_TTL: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone)]
 pub struct IndexedUnit {
     pub index: u64,
-    pub unit: AccessUnit,
+    pub unit: Arc<AccessUnit>,
+    received_at: tokio::time::Instant,
 }
 
 pub struct CameraStreamSubscription {
     pub codec: Option<String>,
     pub replay: Vec<IndexedUnit>,
     pub rx: broadcast::Receiver<IndexedUnit>,
+    dead: Arc<std::sync::atomic::AtomicBool>,
     _guard: StreamSubscriberGuard,
+}
+
+impl CameraStreamSubscription {
+    pub fn is_closed(&self) -> bool {
+        self.dead.load(std::sync::atomic::Ordering::Relaxed)
+    }
 }
 
 struct StreamSubscriberGuard {
@@ -831,7 +840,11 @@ impl CameraManager {
                                         let mut g = f_group.write().await;
                                         for unit in units {
                                             idx += 1;
-                                            let indexed = IndexedUnit { index: idx, unit };
+                                            let indexed = IndexedUnit {
+                                                index: idx,
+                                                unit: Arc::new(unit),
+                                                received_at: tokio::time::Instant::now(),
+                                            };
                                             if indexed.unit.keyframe {
                                                 *g = vec![indexed.clone()];
                                             } else if !g.is_empty() && g.len() < MAX_CACHED_UNITS {
@@ -874,12 +887,18 @@ impl CameraManager {
         };
         let rx = feed.tx.subscribe();
         let codec = feed.codec.read().await.clone();
-        let replay = feed.group.read().await.clone();
+        let group = feed.group.read().await;
+        let replay = if group.first().is_some_and(|first| first.received_at.elapsed() <= MAX_REPLAY_AGE) {
+            group.clone()
+        } else {
+            Vec::new()
+        };
 
         Ok(CameraStreamSubscription {
             codec,
             replay,
             rx,
+            dead: Arc::clone(&feed.dead),
             _guard: guard,
         })
     }

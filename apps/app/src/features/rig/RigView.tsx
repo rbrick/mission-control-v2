@@ -278,13 +278,13 @@ export function RigView({
             ) : null}
           </View>
         ) : (
-          <View className={cn("gap-4", wide && "flex-row-reverse items-start")}>
-            <View className={cn(wide && "flex-[2]")}>
-              <EquipmentCard status={status} onSetUp={() => setTab("settings")} />
-            </View>
+          <View className={cn("gap-4", wide && "flex-row items-start")}>
             <View className={cn("gap-4", wide && "flex-[3]")}>
               <LiveFrameCard status={status} onOpenPlan={() => setTab("plan")} />
               <GuideGraphCard />
+            </View>
+            <View className={cn(wide && "flex-[2]")}>
+              <EquipmentCard status={status} onSetUp={() => setTab("settings")} />
             </View>
           </View>
         )
