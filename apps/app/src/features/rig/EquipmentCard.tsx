@@ -250,7 +250,7 @@ export function EquipmentCard({
   const runCommands = async (
     kind: Busy,
     commands: ReadonlyArray<{ command: ObservatoryEquipmentCommand; label?: string }>,
-    done: string,
+    done?: string,
   ) => {
     if (!client || running.current) return;
     running.current = true;
@@ -263,13 +263,14 @@ export function EquipmentCard({
         try {
           const res = await client.equipmentCommand(command, activeRigId);
           if (!res.ok) failures.push(label ? `${label}: ${res.detail}` : res.detail);
-          else if (kind !== "connectAll" && kind !== "disconnectAll") success = res.message ?? done;
+          else if (done !== undefined) success = res.message ?? done;
         } catch (cause) {
           const detail = cause instanceof Error ? cause.message : String(cause);
           failures.push(label ? `${label}: ${detail}` : detail);
         }
       }
-      setFeedback(failures.length ? { ok: false, text: failures.join("\n") } : { ok: true, text: success });
+      if (failures.length) setFeedback({ ok: false, text: failures.join("\n") });
+      else if (success !== undefined) setFeedback({ ok: true, text: success });
       await refreshStatus();
     } finally {
       running.current = false;
@@ -277,7 +278,7 @@ export function EquipmentCard({
     }
   };
 
-  const run = (kind: ObservatoryDeviceKind, command: ObservatoryEquipmentCommand, done: string) =>
+  const run = (kind: ObservatoryDeviceKind, command: ObservatoryEquipmentCommand, done?: string) =>
     runCommands(kind, [{ command }], done);
   const connected = present.filter((device) => device.connected);
   const disconnected = [...present.filter((device) => !device.connected), ...unverified];
@@ -301,7 +302,6 @@ export function EquipmentCard({
                       label: DEVICE_LABEL[kind],
                       command: { target: "device", kind, action: "disconnect" },
                     })),
-                    "All equipment disconnected.",
                   )
                 : void runCommands(
                     "connectAll",
@@ -309,7 +309,6 @@ export function EquipmentCard({
                       label: DEVICE_LABEL[kind],
                       command: { target: "device", kind, action: "connect" },
                     })),
-                    "All equipment connected.",
                   )
             }
           >
@@ -375,7 +374,6 @@ export function EquipmentCard({
                   void run(
                     device.kind,
                     { target: "device", kind: device.kind, action: next ? "connect" : "disconnect" },
-                    next ? "Connected." : "Disconnected.",
                   )
                 }
               />
