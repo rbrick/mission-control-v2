@@ -25,8 +25,10 @@ const CONNECT_TIMEOUT_MS = 90_000;
 const FRAME_FLUSH_MS = 150;
 // The camera can expose for 60 s, then needs time to read out and buffer video for playback.
 const FIRST_FRAME_TIMEOUT_MS = 90_000;
-const DECODER_TIMEOUT_MS = 15_000;
+const DECODER_TIMEOUT_MS = 30_000;
 const PRESENTATION_TIMEOUT_MS = 75_000;
+const MAX_AUTO_RETRIES = 3;
+const AUTO_RETRY_BACKOFF_MS = [2_000, 4_000, 8_000] as const;
 
 const managedMediaSource = (globalThis as { ManagedMediaSource?: typeof MediaSource }).ManagedMediaSource;
 const MediaSourceType: typeof MediaSource | undefined = isDesktopShell()
@@ -35,11 +37,16 @@ const MediaSourceType: typeof MediaSource | undefined = isDesktopShell()
 
 export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: PierCameraPlayerProps) {
   const videoRef = React.useRef<HTMLVideoElement>(null);
+  const autoRetriesRef = React.useRef(0);
   const [attempt, setAttempt] = React.useState(0);
   const [failureReason, setFailureReason] = React.useState<string | null>(null);
   const [state, setState] = React.useState<CameraStreamState>(
     MediaSourceType === undefined ? "unsupported" : "connecting",
   );
+
+  React.useEffect(() => {
+    autoRetriesRef.current = 0;
+  }, [resolveStreamUrl, rigId]);
 
   React.useEffect(() => {
     const video = videoRef.current;
@@ -51,8 +58,19 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
     let connectTimer: ReturnType<typeof setTimeout> | undefined;
     let frameTimer: ReturnType<typeof setTimeout> | undefined;
     let setupTimer: ReturnType<typeof setTimeout> | undefined;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let presentationTimer: ReturnType<typeof setInterval> | undefined;
     let presentationCallback: number | undefined;
+
+    const detachVideo = () => {
+      if (objectUrl !== null) {
+        video.pause();
+        video.removeAttribute("src");
+        video.load();
+        URL.revokeObjectURL(objectUrl);
+        objectUrl = null;
+      }
+    };
 
     // Defer MediaSource/decoder setup by one frame so the page paints before WebView2 initializes H.264.
     const start = () => {
@@ -61,6 +79,7 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
       const desktop = isDesktopShell();
       if (!desktop) {
         objectUrl = URL.createObjectURL(mediaSource);
+        video.muted = true;
         video.disableRemotePlayback = true;
         video.src = objectUrl;
       }
@@ -74,6 +93,17 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
       let sparseStream = false;
       let lastPresentedAt = 0;
       let bufferedEnd = 0;
+      let mediaAppended = 0;
+      let decoderTimerArmed = false;
+
+      const markStreaming = () => {
+        lastPresentedAt = Date.now();
+        if (streaming) return;
+        streaming = true;
+        clearTimeout(connectTimer);
+        autoRetriesRef.current = 0;
+        setState("streaming");
+      };
 
       const failStream = (reason?: string) => {
         if (abort.signal.aborted) return;
@@ -86,12 +116,35 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
         }
         setState("error");
         abort.abort();
+        detachVideo();
+        if (autoRetriesRef.current < MAX_AUTO_RETRIES) {
+          const delayMs = AUTO_RETRY_BACKOFF_MS[autoRetriesRef.current] ?? 8_000;
+          autoRetriesRef.current += 1;
+          retryTimer = setTimeout(() => {
+            setAttempt((n) => n + 1);
+          }, delayMs);
+        }
       };
 
       const waitFor = (timeout: number, reason: string) => {
         clearTimeout(connectTimer);
         connectTimer = setTimeout(() => {
-          if (!streaming) failStream(reason);
+          if (!streaming) {
+            const bufferedRanges: string[] = [];
+            for (let i = 0; i < video.buffered.length; i++) {
+              bufferedRanges.push(
+                `${video.buffered.start(i).toFixed(2)}-${video.buffered.end(i).toFixed(2)}`,
+              );
+            }
+            console.warn("[pier-cam] timeout diagnostics", {
+              reason,
+              readyState: video.readyState,
+              mediaAppended,
+              buffered: bufferedRanges,
+              videoErrorCode: video.error?.code ?? null,
+            });
+            failStream(reason);
+          }
         }, timeout);
       };
       waitFor(CONNECT_TIMEOUT_MS, "Timed out connecting to the pier camera.");
@@ -108,6 +161,7 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
           if (!MediaSourceType.isTypeSupported(mime)) {
             setState("unsupported");
             abort.abort();
+            detachVideo();
             return;
           }
           try {
@@ -160,6 +214,9 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
               lastSeekAt = now;
               video.currentTime = Math.max(lastStart, end - 0.25);
             }
+            if (video.paused) {
+              void video.play().catch(() => undefined);
+            }
             if (video.currentTime - firstStart > KEEP_BEHIND_SEC * 2) {
               sourceBuffer.remove(firstStart, video.currentTime - KEEP_BEHIND_SEC);
               return;
@@ -172,6 +229,7 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
           while (count < 7 && next.type === "media" && queue[count]?.type === "media") count++;
           if (count === 0) {
             sourceBuffer.appendBuffer(next.data);
+            if (next.type === "media") mediaAppended += 1;
           } else {
             const parts = [next, ...queue.splice(0, count)];
             const batch = new Uint8Array(parts.reduce((size, part) => size + part.data.byteLength, 0));
@@ -181,6 +239,11 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
               offset += part.data.byteLength;
             }
             sourceBuffer.appendBuffer(batch);
+            mediaAppended += parts.length;
+          }
+          if (!streaming && !decoderTimerArmed && mediaAppended >= 3) {
+            decoderTimerArmed = true;
+            waitFor(DECODER_TIMEOUT_MS, "Pier camera sent video, but playback did not start.");
           }
         } catch (cause) {
           failStream(`appendBuffer failed: ${String(cause)}`);
@@ -201,14 +264,13 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
           }
           queue.push(output);
         }
-        // Open the decoder only after a complete keyframe is available.
+        // Open the decoder only after a complete keyframe is available; defer play() until buffered.
         if (objectUrl === null && queue.some((output) => output.type === "media")) {
           try {
             objectUrl = URL.createObjectURL(mediaSource);
+            video.muted = true;
             video.disableRemotePlayback = true;
             video.src = objectUrl;
-            void video.play().catch(() => undefined);
-            waitFor(DECODER_TIMEOUT_MS, "Pier camera sent video, but playback did not start.");
           } catch (cause) {
             failStream(`Could not open the video decoder: ${String(cause)}`);
           }
@@ -220,7 +282,7 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
       if (desktop && typeof video.requestVideoFrameCallback === "function") {
         const presented = () => {
           if (abort.signal.aborted) return;
-          lastPresentedAt = Date.now();
+          markStreaming();
           presentationCallback = video.requestVideoFrameCallback(presented);
         };
         presentationCallback = video.requestVideoFrameCallback(presented);
@@ -236,16 +298,29 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
       video.addEventListener(
         "loadeddata",
         () => {
-          streaming = true;
-          lastPresentedAt = Date.now();
-          clearTimeout(connectTimer);
-          setState("streaming");
+          markStreaming();
+          void video.play().catch(() => undefined);
         },
         { signal: abort.signal },
       );
-      video.addEventListener("canplay", () => void video.play().catch(() => undefined), {
-        signal: abort.signal,
-      });
+      video.addEventListener(
+        "canplay",
+        () => {
+          markStreaming();
+          void video.play().catch(() => undefined);
+        },
+        { signal: abort.signal },
+      );
+      video.addEventListener("playing", markStreaming, { signal: abort.signal });
+      video.addEventListener(
+        "timeupdate",
+        () => {
+          if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
+            markStreaming();
+          }
+        },
+        { signal: abort.signal },
+      );
       video.addEventListener("error", () => {
         failStream(video.error?.message || "The video decoder could not play the pier camera stream.");
       }, { signal: abort.signal });
@@ -260,10 +335,17 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
             onEvent: (event) => {
               if (event.type === "error") {
                 console.warn("[pier-cam] socket error:", event.code);
-                clearTimeout(connectTimer);
-                setFailureReason(`Camera stream error (${event.code})`);
-                setState(event.code === "connection" ? "error" : "unsupported");
-                abort.abort();
+                if (event.code === "connection") {
+                  failStream(`Camera stream error (${event.code})`);
+                } else {
+                  clearTimeout(connectTimer);
+                  clearTimeout(frameTimer);
+                  clearInterval(presentationTimer);
+                  setFailureReason(`Camera stream error (${event.code})`);
+                  setState("unsupported");
+                  abort.abort();
+                  detachVideo();
+                }
                 return;
               }
               if (event.type === "closed") {
@@ -277,6 +359,7 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
                   clearTimeout(connectTimer);
                   setState("unsupported");
                   abort.abort();
+                  detachVideo();
                 } else if (!streaming && (!desktop || objectUrl === null)) {
                   waitFor(FIRST_FRAME_TIMEOUT_MS, "Timed out waiting for first pier camera frame.");
                 }
@@ -306,15 +389,11 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
       clearTimeout(setupTimer);
       clearTimeout(connectTimer);
       clearTimeout(frameTimer);
+      clearTimeout(retryTimer);
       clearInterval(presentationTimer);
       if (presentationCallback !== undefined) video.cancelVideoFrameCallback(presentationCallback);
       abort.abort();
-      if (objectUrl !== null) {
-        video.pause();
-        video.removeAttribute("src");
-        video.load();
-        URL.revokeObjectURL(objectUrl);
-      }
+      detachVideo();
     };
   }, [resolveStreamUrl, rigId, attempt]);
 
@@ -349,8 +428,15 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
               <Text className="text-center text-xs text-white">
                 {failureReason ?? detail ?? "Pier camera stream unavailable."}
               </Text>
-              <Button variant="secondary" size="sm" onPress={() => setAttempt((n) => n + 1)}>
-                <Text>Retry</Text>
+              <Button
+                variant="secondary"
+                size="sm"
+                onPress={() => {
+                  autoRetriesRef.current = 0;
+                  setAttempt((n) => n + 1);
+                }}
+              >
+                <Text>Retry now</Text>
               </Button>
             </>
           )}

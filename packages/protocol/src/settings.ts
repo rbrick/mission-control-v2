@@ -36,6 +36,7 @@ export const RigSessionConfig = Schema.Struct({
     Schema.NullOr(Schema.Int.check(Schema.isBetween({ minimum: -50, maximum: 30 }))),
   ),
   warmAtEnd: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(true))),
+  disconnectAtEnd: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(true))),
   waitForDark: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(true))),
   waitForTarget: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(true))),
   minAltitudeDeg: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 90 })).pipe(
@@ -52,6 +53,8 @@ export const RigSessionConfig = Schema.Struct({
   ),
   /** Roles for filters whose names don't say what they are, keyed by filter name. */
   filterRoles: Schema.optionalKey(Schema.Record(Schema.String, FilterRole)),
+  /** Last-known filter names in wheel slot order; updated whenever the wheel reports filters. */
+  knownFilters: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
 });
 export type RigSessionConfig = typeof RigSessionConfig.Type;
 
@@ -61,6 +64,7 @@ export const DEFAULT_RIG_SESSION: RigSessionConfig = {
   endPosition: "park",
   coolToC: -10,
   warmAtEnd: true,
+  disconnectAtEnd: true,
   waitForDark: true,
   waitForTarget: true,
   minAltitudeDeg: 30,

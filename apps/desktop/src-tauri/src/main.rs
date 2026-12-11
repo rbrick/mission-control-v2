@@ -447,11 +447,22 @@ fn main() {
         std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", arguments);
     }
 
-    // WebKitGTK's DMABUF renderer frequently deadlocks the window on Linux when
-    // hardware-accelerated <video> (MSE/GStreamer) activates. Allow explicit override.
+    // WebKitGTK's DMABUF renderer and GStreamer hardware H.264 decoders frequently deadlock
+    // or silently drop frames on Linux when <video> (MSE/GStreamer) activates. Allow explicit override.
     #[cfg(target_os = "linux")]
-    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
-        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    {
+        for (key, value) in [
+            ("WEBKIT_DISABLE_DMABUF_RENDERER", "1"),
+            ("WEBKIT_GST_DMABUF_SINK_DISABLED", "1"),
+            (
+                "GST_PLUGIN_FEATURE_RANK",
+                "vaapidecodebin:NONE,vaapih264dec:NONE,vah264dec:NONE,nvh264dec:NONE,nvcudah264dec:NONE,nvh264sldec:NONE,v4l2h264dec:NONE,v4l2slh264dec:NONE,avdec_h264:MAX,openh264dec:PRIMARY",
+            ),
+        ] {
+            if std::env::var_os(key).is_none() {
+                std::env::set_var(key, value);
+            }
+        }
     }
 
     tauri::Builder::default()

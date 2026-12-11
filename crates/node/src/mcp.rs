@@ -28,7 +28,7 @@ pub fn node_mcp_tools() -> Value {
         },
         {
             "name": "mc_observatory_session_update",
-            "description": "Update a NINA rig's night session defaults (startPosition, endPosition, coolToC, warmAtEnd, waitForDark, waitForTarget, minAltitudeDeg, guide, ditherEvery, autofocus, center, exposureSec, filterRoles).",
+            "description": "Update a NINA rig's night session defaults (startPosition, endPosition, coolToC, warmAtEnd, disconnectAtEnd, waitForDark, waitForTarget, minAltitudeDeg, guide, ditherEvery, autofocus, center, exposureSec, filterRoles).",
             "inputSchema": {
                 "type": "object",
                 "required": ["session"],
@@ -36,7 +36,7 @@ pub fn node_mcp_tools() -> Value {
                     "rig": rig_prop,
                     "session": {
                         "type": "object",
-                        "description": "Partial RigSessionConfig fields to update for this rig (startPosition, endPosition, coolToC, warmAtEnd, waitForDark, waitForTarget, minAltitudeDeg, guide, ditherEvery, autofocus, center, exposureSec, filterRoles)."
+                        "description": "Partial RigSessionConfig fields to update for this rig (startPosition, endPosition, coolToC, warmAtEnd, disconnectAtEnd, waitForDark, waitForTarget, minAltitudeDeg, guide, ditherEvery, autofocus, center, exposureSec, filterRoles)."
                     }
                 }
             }
@@ -105,7 +105,7 @@ pub fn node_mcp_tools() -> Value {
         },
         {
             "name": "mc_observatory_sequence_load",
-            "description": "Load a sequence for one target without starting it: pass `saved` to load a saved sequence, or `target` to build one. Choose the target, framing and exposures. Ekos builds a capture queue and, in scheduler mode, a scheduler job. For NINA, the node builds the night from the rig's `session` settings and the equipment NINA has: connect, wait until safe, find home or park, flat panel light off and cover open, cool, wait for astronomical dark and for the target to rise, unpark, center, autofocus, guide, image with dithering, then stop guiding, close the cover, park or home, and warm. With Sequencer Powerups installed, a roof closure stops guiding, parks, and resumes once safe. To change how nights run, update the rig's `session` with mc_observatory_session_update; don't vary it per target. Show the user the returned `outline`.",
+            "description": "Load a sequence for one target without starting it: pass `saved` to load a saved sequence, or `target` to build one. Choose the target, framing and exposures. Ekos builds a capture queue and, in scheduler mode, a scheduler job. For NINA, the node builds the night from the rig's `session` settings and the equipment NINA has: connect, wait until safe, find home or park, flat panel light off, cover open, and disconnect, cool, wait for astronomical dark and for the target to rise, unpark, center, autofocus, guide, image with dithering, then stop guiding, reconnect and close the flat panel, park or home, warm, and optionally disconnect all equipment. With Sequencer Powerups installed, a roof closure stops guiding, parks, and resumes once safe. To change how nights run, update the rig's `session` with mc_observatory_session_update; don't vary it per target. Show the user the returned `outline`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

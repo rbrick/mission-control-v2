@@ -587,11 +587,33 @@ async fn close_ws_with(mut socket: WebSocket, code: u16, reason: &str) {
         .await;
 }
 
+fn truncate_ws_reason(reason: &str) -> &str {
+    const MAX_REASON_BYTES: usize = 120;
+    if reason.len() <= MAX_REASON_BYTES {
+        return reason;
+    }
+    let mut end = 0;
+    for (idx, ch) in reason.char_indices() {
+        let next = idx + ch.len_utf8();
+        if next > MAX_REASON_BYTES {
+            break;
+        }
+        end = next;
+    }
+    &reason[..end]
+}
+
 async fn handle_camera_socket(mut socket: WebSocket, rig: Arc<RigService>) {
     let mut sub = match rig.watch_camera().await {
         Ok(s) => s,
-        Err(_) => {
-            close_ws_with(socket, 4503, "camera unavailable").await;
+        Err(err) => {
+            let trimmed = err.detail.trim();
+            let reason = if trimmed.is_empty() {
+                "camera unavailable"
+            } else {
+                truncate_ws_reason(trimmed)
+            };
+            close_ws_with(socket, 4503, reason).await;
             return;
         }
     };

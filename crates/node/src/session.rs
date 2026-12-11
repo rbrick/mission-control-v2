@@ -65,14 +65,14 @@ pub fn resolve_session(
     let start_position = position_step(config.start_position).filter(|_| equipment.mount);
     let end_position = position_step(config.end_position).filter(|_| equipment.mount);
 
-    // 1. connect, 2. wait until safe, 3. home or park, 4. flat panel dark and open, 5. cool.
+    // 1. connect, 2. wait until safe, 3. home or park, 4. flat panel dark, open, and disconnect, 5. cool.
     let mut startup = vec![Step::ConnectAll];
     if equipment.safety_monitor {
         startup.push(Step::WaitUntilSafe);
     }
     startup.extend(start_position);
     if equipment.flat_panel {
-        startup.extend([Step::FlatLightOff, Step::OpenCover]);
+        startup.extend([Step::FlatLightOff, Step::OpenCover, Step::DisconnectFlatPanel]);
     }
     if cool_to_c.is_some() {
         startup.push(Step::Cool);
@@ -89,7 +89,7 @@ pub fn resolve_session(
         teardown.push(Step::StopGuiding);
     }
     if equipment.flat_panel {
-        teardown.push(Step::CloseCover);
+        teardown.extend([Step::ConnectFlatPanel, Step::CloseCover]);
     }
     teardown.extend(end_position);
     if end_position == Some(Step::FindHome) {
@@ -97,6 +97,9 @@ pub fn resolve_session(
     }
     if cool_to_c.is_some() && config.warm_at_end {
         teardown.push(Step::Warm);
+    }
+    if config.disconnect_at_end {
+        teardown.push(Step::DisconnectAll);
     }
 
     let acquire = match (config.center, sequence.target.position_angle_deg) {
@@ -140,6 +143,7 @@ pub struct SessionOutline {
 fn step_label(step: Step, plan: &SessionPlan) -> String {
     match step {
         Step::ConnectAll => "Connect all equipment".into(),
+        Step::DisconnectAll => "Disconnect all equipment".into(),
         Step::WaitUntilSafe => "Wait until the safety monitor reports safe".into(),
         Step::FindHome => "Find home".into(),
         Step::Park => "Park the mount".into(),
@@ -147,6 +151,8 @@ fn step_label(step: Step, plan: &SessionPlan) -> String {
         Step::FlatLightOff => "Turn the flat panel light off".into(),
         Step::OpenCover => "Open the flat panel cover".into(),
         Step::CloseCover => "Close the flat panel cover".into(),
+        Step::DisconnectFlatPanel => "Disconnect the flat panel".into(),
+        Step::ConnectFlatPanel => "Connect the flat panel".into(),
         Step::Cool => match plan.cool_to_c {
             Some(t) => format!("Cool the camera to {t} °C"),
             None => "Cool the camera".into(),
@@ -254,12 +260,20 @@ mod tests {
                 Step::FindHome,
                 Step::FlatLightOff,
                 Step::OpenCover,
+                Step::DisconnectFlatPanel,
                 Step::Cool,
             ]
         );
         assert_eq!(
             plan.teardown,
-            [Step::StopGuiding, Step::CloseCover, Step::Park, Step::Warm]
+            [
+                Step::StopGuiding,
+                Step::ConnectFlatPanel,
+                Step::CloseCover,
+                Step::Park,
+                Step::Warm,
+                Step::DisconnectAll,
+            ]
         );
         assert_eq!(plan.on_unsafe, [Step::StopGuiding, Step::Park]);
         assert_eq!(plan.acquire, Acquire::CenterAndRotate(15.0));
@@ -288,7 +302,7 @@ mod tests {
         };
         let plan = resolve_session(&RigSessionConfig::default(), &m42(), bare);
         assert_eq!(plan.startup, [Step::ConnectAll, Step::FindHome]);
-        assert_eq!(plan.teardown, [Step::Park]);
+        assert_eq!(plan.teardown, [Step::Park, Step::DisconnectAll]);
         assert_eq!(plan.cool_to_c, None);
         assert_eq!(plan.dither_every, None, "no guider, no dither");
         assert!(!plan.autofocus && !plan.guide);
@@ -309,9 +323,46 @@ mod tests {
         assert_eq!(plan.min_altitude_deg, None);
         assert_eq!(
             plan.teardown,
-            [Step::CloseCover, Step::FindHome, Step::StopTracking]
+            [
+                Step::ConnectFlatPanel,
+                Step::CloseCover,
+                Step::FindHome,
+                Step::StopTracking,
+                Step::DisconnectAll,
+            ]
         );
         assert!(!plan.startup.contains(&Step::Cool));
+    }
+
+    #[test]
+    fn disconnect_at_end_can_be_disabled() {
+        let config = RigSessionConfig {
+            disconnect_at_end: false,
+            ..RigSessionConfig::default()
+        };
+        let plan = resolve_session(&config, &m42(), FULL);
+        assert_eq!(
+            plan.startup,
+            [
+                Step::ConnectAll,
+                Step::WaitUntilSafe,
+                Step::FindHome,
+                Step::FlatLightOff,
+                Step::OpenCover,
+                Step::DisconnectFlatPanel,
+                Step::Cool,
+            ]
+        );
+        assert_eq!(
+            plan.teardown,
+            [
+                Step::StopGuiding,
+                Step::ConnectFlatPanel,
+                Step::CloseCover,
+                Step::Park,
+                Step::Warm,
+            ]
+        );
     }
 
     #[test]

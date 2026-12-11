@@ -50,7 +50,7 @@ pub struct CameraStreamSubscription {
 
 impl CameraStreamSubscription {
     pub fn is_closed(&self) -> bool {
-        self.dead.load(std::sync::atomic::Ordering::Relaxed)
+        self.dead.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -466,7 +466,7 @@ impl CameraManager {
         }
         let mut feeds = self.feeds.lock().await;
         for (_, feed) in feeds.drain() {
-            feed.dead.store(true, std::sync::atomic::Ordering::Relaxed);
+            feed.dead.store(true, std::sync::atomic::Ordering::SeqCst);
             feed.task.abort();
         }
     }
@@ -750,7 +750,7 @@ impl CameraManager {
             };
         }
         let feed = self.feeds.lock().await.get(&url).cloned();
-        if let Some(feed) = feed.filter(|f| !f.dead.load(std::sync::atomic::Ordering::Relaxed)) {
+        if let Some(feed) = feed.filter(|f| !f.dead.load(std::sync::atomic::Ordering::SeqCst)) {
             return ObservatoryPierCameraState {
                 state: PierCameraStateKind::Online,
                 codec: feed.codec.read().await.clone(),
@@ -776,7 +776,17 @@ impl CameraManager {
         settings: &ObservatorySettings,
     ) -> Result<CameraStreamSubscription, PierCameraError> {
         if !self.is_managed_running().await && Self::has_managed_camera_config(settings) {
-            let _ = self.camera_server(ObservatoryCameraServerAction::Start, settings).await;
+            let started = self
+                .camera_server(ObservatoryCameraServerAction::Start, settings)
+                .await;
+            if !started.running {
+                return Err(PierCameraError::new(
+                    PierCameraErrorReason::Unreachable,
+                    started
+                        .detail
+                        .unwrap_or_else(|| "Could not start the local pier camera server.".to_string()),
+                ));
+            }
         }
         let url = self.effective_camera_url(settings).await;
         if url.is_empty() {
@@ -789,20 +799,28 @@ impl CameraManager {
 
         let feed = {
             let mut feeds_guard = self.feeds.lock().await;
-            let stale = feeds_guard
-                .get(&url)
-                .is_some_and(|f| f.dead.load(std::sync::atomic::Ordering::Relaxed));
-            if stale {
-                feeds_guard.remove(&url);
-            }
-            if let Some(existing) = feeds_guard.get(&url) {
-                Arc::clone(existing)
+            let existing_alive = if let Some(existing) = feeds_guard.get(&url).cloned() {
+                let mut active = existing.active_count.lock().await;
+                if !existing.dead.load(std::sync::atomic::Ordering::SeqCst) {
+                    *active += 1;
+                    drop(active);
+                    Some(existing)
+                } else {
+                    drop(active);
+                    feeds_guard.remove(&url);
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some(existing) = existing_alive {
+                existing
             } else {
                 let mut session = rtsp::play(&url).await?;
                 let codec = Arc::new(RwLock::new(session.initial_codec));
                 let group = Arc::new(RwLock::new(Vec::<IndexedUnit>::new()));
                 let (tx, _) = broadcast::channel(SUBSCRIBER_BUFFER);
-                let active_count = Arc::new(Mutex::new(0usize));
+                let active_count = Arc::new(Mutex::new(1usize));
                 let idle_notify = Arc::new(Notify::new());
                 let dead = Arc::new(std::sync::atomic::AtomicBool::new(false));
 
@@ -817,14 +835,17 @@ impl CameraManager {
                     let mut idx = 0u64;
                     let mut idle_since: Option<tokio::time::Instant> = None;
                     loop {
-                        let count = *f_active.lock().await;
-                        if count == 0 {
-                            let since = *idle_since.get_or_insert_with(tokio::time::Instant::now);
-                            if since.elapsed() >= IDLE_TTL {
-                                break;
+                        {
+                            let active = f_active.lock().await;
+                            if *active == 0 {
+                                let since = *idle_since.get_or_insert_with(tokio::time::Instant::now);
+                                if since.elapsed() >= IDLE_TTL {
+                                    f_dead.store(true, std::sync::atomic::Ordering::SeqCst);
+                                    break;
+                                }
+                            } else {
+                                idle_since = None;
                             }
-                        } else {
-                            idle_since = None;
                         }
 
                         let recv_fut = session.rx.recv();
@@ -860,7 +881,7 @@ impl CameraManager {
                             }
                         }
                     }
-                    f_dead.store(true, std::sync::atomic::Ordering::Relaxed);
+                    f_dead.store(true, std::sync::atomic::Ordering::SeqCst);
                 });
 
                 let created = Arc::new(SharedCameraFeed {
@@ -877,10 +898,6 @@ impl CameraManager {
             }
         };
 
-        {
-            let mut active = feed.active_count.lock().await;
-            *active += 1;
-        }
         let guard = StreamSubscriberGuard {
             idle_notify: Arc::clone(&feed.idle_notify),
             active_count: Arc::clone(&feed.active_count),
@@ -888,7 +905,8 @@ impl CameraManager {
         let rx = feed.tx.subscribe();
         let codec = feed.codec.read().await.clone();
         let group = feed.group.read().await;
-        let replay = if group.first().is_some_and(|first| first.received_at.elapsed() <= MAX_REPLAY_AGE) {
+        let max_age = replay_max_age(settings);
+        let replay = if should_replay_group(&group, tokio::time::Instant::now(), max_age) {
             group.clone()
         } else {
             Vec::new()
@@ -908,6 +926,22 @@ impl CameraManager {
         *shutting_down = true;
         self.kill_managed().await;
     }
+}
+
+fn replay_max_age(settings: &ObservatorySettings) -> Duration {
+    Duration::from_millis(settings.camera_server.max_exposure_ms)
+        .saturating_add(Duration::from_secs(5))
+        .max(MAX_REPLAY_AGE)
+}
+
+fn should_replay_group(
+    group: &[IndexedUnit],
+    now: tokio::time::Instant,
+    max_age: Duration,
+) -> bool {
+    group
+        .last()
+        .is_some_and(|last| now.saturating_duration_since(last.received_at) <= max_age)
 }
 
 async fn run_hidden_output(exe: &Path, args: &[&str], timeout: Duration) -> Result<String, String> {
@@ -970,5 +1004,34 @@ mod tests {
         let expected = format!("{:x}", Sha256::digest(payload));
         assert!(verify_astrocam_sha256(payload, &expected).is_ok());
         assert!(verify_astrocam_sha256(b"tampered", &expected).is_err());
+    }
+
+    #[test]
+    fn replay_eligibility_handles_live_gops_long_exposures_and_stale_frames() {
+        let t0 = tokio::time::Instant::now();
+        let make_unit = |at, keyframe| IndexedUnit {
+            index: 1,
+            unit: Arc::new(AccessUnit {
+                timestamp: 0,
+                keyframe,
+                data: vec![0, 0, 0, 1, 0x65],
+            }),
+            received_at: at,
+        };
+
+        let mut settings = ObservatorySettings::default();
+        // Default 5000 ms exposure -> 10 s replay window.
+        let max_age = replay_max_age(&settings);
+        let gop = vec![
+            make_unit(t0, true),
+            make_unit(t0 + Duration::from_secs(8), false),
+        ];
+        assert!(should_replay_group(&gop, t0 + Duration::from_secs(9), max_age));
+
+        settings.camera_server.max_exposure_ms = 60_000;
+        let slow_age = replay_max_age(&settings);
+        let slow_group = vec![make_unit(t0, true)];
+        assert!(should_replay_group(&slow_group, t0 + Duration::from_secs(55), slow_age));
+        assert!(!should_replay_group(&slow_group, t0 + Duration::from_secs(70), slow_age));
     }
 }

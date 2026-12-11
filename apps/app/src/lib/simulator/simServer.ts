@@ -159,14 +159,27 @@ class SimulatedNode {
 
 function outlineFor(sequence: ObservatorySequence): SessionOutline {
   return {
-    startup: ["Connect all equipment", "Unpark the mount", "Open the flat panel cover", "Cool the camera"],
+    startup: [
+      "Connect all equipment",
+      "Unpark the mount",
+      "Open the flat panel cover",
+      "Disconnect the flat panel",
+      "Cool the camera",
+    ],
     target: [
       `Slew to ${sequence.target.name} and center`,
       "Start guiding",
       ...sequence.exposures.map((e) => `${e.count} × ${e.exposureSec}s${e.filter ? ` ${e.filter}` : ""}`),
     ],
     onUnsafe: ["Stop guiding", "Close the flat panel cover", "Park the mount"],
-    teardown: ["Stop guiding", "Close the flat panel cover", "Warm the camera", "Park the mount"],
+    teardown: [
+      "Stop guiding",
+      "Connect the flat panel",
+      "Close the flat panel cover",
+      "Warm the camera",
+      "Park the mount",
+      "Disconnect all equipment",
+    ],
   };
 }
 

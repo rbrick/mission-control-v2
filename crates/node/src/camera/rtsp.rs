@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 use crate::camera::h264::{codec_string, AccessUnit, H264Depacketizer};
 
 const MAX_HEADER_BYTES: usize = 64 * 1024;
-const RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(25);

@@ -813,7 +813,7 @@ async fn serves_multi_provider_rigs_mcp_and_ws_auth() {
             "method": "tools/call",
             "params": {
                 "name": "mc_observatory_session_update",
-                "arguments": { "rig": "nina-1", "session": { "exposureSec": 180, "ditherEvery": 5 } }
+                "arguments": { "rig": "nina-1", "session": { "exposureSec": 180, "ditherEvery": 5, "disconnectAtEnd": false } }
             }
         }))
         .send()
@@ -828,6 +828,7 @@ async fn serves_multi_provider_rigs_mcp_and_ws_auth() {
     assert_eq!(updated_session["rigId"], "nina-1");
     assert_eq!(updated_session["session"]["exposureSec"], 180);
     assert_eq!(updated_session["session"]["ditherEvery"], 5);
+    assert_eq!(updated_session["session"]["disconnectAtEnd"], false);
 
     // 7. WebSocket camera rejects unauthenticated & query-token connections, and enforces single-use wsTickets
     let ws_err = tokio_tungstenite::connect_async(format!(

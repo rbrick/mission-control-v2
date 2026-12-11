@@ -57,7 +57,13 @@ describe("observatory multi-provider settings", () => {
           id: "a",
           name: "Imaging",
           provider: "nina",
-          session: { guide: false, coolToC: null, filterRoles: { "Slot 5": "ha" } },
+          session: {
+            guide: false,
+            disconnectAtEnd: false,
+            coolToC: null,
+            filterRoles: { "Slot 5": "ha" },
+            knownFilters: ["L", "R", "G", "B", "Ha"],
+          },
         },
         { id: "b", name: "Main", provider: "nina" },
       ],
@@ -65,8 +71,10 @@ describe("observatory multi-provider settings", () => {
     expect(rigSession(decoded.rigs[0])).toEqual({
       ...DEFAULT_RIG_SESSION,
       guide: false,
+      disconnectAtEnd: false,
       coolToC: null,
       filterRoles: { "Slot 5": "ha" },
+      knownFilters: ["L", "R", "G", "B", "Ha"],
     });
     expect(rigSession(decoded.rigs[1])).toEqual(DEFAULT_RIG_SESSION);
   });

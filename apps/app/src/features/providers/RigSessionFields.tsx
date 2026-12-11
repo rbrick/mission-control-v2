@@ -154,7 +154,7 @@ export function RigSessionFields({
           <Text className="text-xs text-muted-foreground">
             {ekos
               ? "Cooling and dithering apply to the capture queue. Target waits, alignment, focus, and guiding apply in Scheduler mode. Set startup and shutdown procedures in Ekos."
-              : "Every sequence on this rig connects, waits until safe, positions the mount, opens the flat panel and cools before imaging, then closes up the same way. Steps for equipment NINA doesn't have are skipped."}
+              : "Every sequence on this rig connects, waits until safe, positions the mount, opens and disconnects the flat panel and cools before imaging, then reconnects the flat panel to close and shuts down the same way. Steps for equipment NINA doesn't have are skipped."}
           </Text>
         </View>
       ) : null}
@@ -197,7 +197,14 @@ export function RigSessionFields({
       </View>
       <View className="flex-row flex-wrap gap-x-5 gap-y-2">
         {ekos ? null : (
-          <Toggle label="Warm camera at end" checked={session.warmAtEnd} onChange={(v) => setSession("warmAtEnd", v)} />
+          <>
+            <Toggle label="Warm camera at end" checked={session.warmAtEnd} onChange={(v) => setSession("warmAtEnd", v)} />
+            <Toggle
+              label="Disconnect equipment at end"
+              checked={session.disconnectAtEnd}
+              onChange={(v) => setSession("disconnectAtEnd", v)}
+            />
+          </>
         )}
         <Toggle
           label="Wait for astronomical dark"
@@ -221,7 +228,7 @@ export function RigSessionFields({
       <View className="gap-1.5 border-t border-border pt-3">
         <Text className="text-sm font-semibold">Filters</Text>
         <FilterLabelsFields
-          filters={filters}
+          filters={filters.length > 0 ? filters : (session.knownFilters ?? [])}
           labels={session.filterRoles ?? {}}
           onChange={(next) => setSession("filterRoles", next)}
         />

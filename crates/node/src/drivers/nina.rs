@@ -76,6 +76,74 @@ fn is_powerups_plugin(name: &str) -> bool {
     name.to_ascii_lowercase().contains("powerups")
 }
 
+/// Parses NINA filter entries from either a JSON array or a `{ "$values": [...] }` collection.
+fn parse_filter_slots(value: Option<&Value>) -> Vec<FilterSlot> {
+    let Some(arr) = value.and_then(|v| {
+        v.as_array()
+            .or_else(|| v.get("$values").and_then(Value::as_array))
+    }) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .enumerate()
+        .filter_map(|(idx, item)| {
+            let name = item
+                .get("Name")
+                .or_else(|| item.get("_name"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            let position = item
+                .get("Position")
+                .or_else(|| item.get("_position"))
+                .or_else(|| item.get("Id"))
+                .and_then(Value::as_u64)
+                .map(|p| p as usize)
+                .unwrap_or(idx);
+            Some(FilterSlot {
+                name: name.to_string(),
+                position,
+            })
+        })
+        .collect()
+}
+
+fn profile_filter_slots(profile: Option<&Value>) -> Vec<FilterSlot> {
+    parse_filter_slots(
+        profile
+            .and_then(|p| p.get("FilterWheelSettings"))
+            .and_then(|s| s.get("FilterWheelFilters")),
+    )
+}
+
+fn resolve_nina_filter_slots(
+    filter_wheel: &Value,
+    profile: Option<&Value>,
+    known_filters: &[String],
+) -> Vec<FilterSlot> {
+    let live = parse_filter_slots(filter_wheel.get("AvailableFilters"));
+    if !live.is_empty() {
+        return live;
+    }
+    let from_profile = profile_filter_slots(profile);
+    if !from_profile.is_empty() {
+        return from_profile;
+    }
+    if profile_device(profile, "FilterWheelSettings", DeviceKind::FilterWheel) == Some(false) {
+        return Vec::new();
+    }
+    known_filters
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .enumerate()
+        .map(|(position, name)| FilterSlot {
+            name: name.to_string(),
+            position,
+        })
+        .collect()
+}
+
 /// Whether the active profile has a device chosen under `settings`; `None` when it doesn't say.
 fn profile_device(profile: Option<&Value>, settings: &str, kind: DeviceKind) -> Option<bool> {
     let key = if kind == DeviceKind::Guider { "GuiderName" } else { "Id" };
@@ -371,11 +439,16 @@ impl<'a> NinaSeqBuilder<'a> {
     fn exposure(&mut self, row: &SequenceExposure, parent: &str) -> Value {
         self.container("SequenceItem.Imaging.SmartExposure", None, Some(parent), |b, self_id| {
             let mut items = Vec::new();
-            if let Some(ref filter) = row.filter {
-                let mut f = Map::new();
-                f.insert("Filter".into(), b.filter_info(filter));
-                items.push(b.item("FilterWheel.SwitchFilter", self_id, f));
-            }
+            // NINA's SmartExposure indexes Items[0] as SwitchFilter and Items[1] as TakeExposure.
+            let mut f = Map::new();
+            f.insert(
+                "Filter".into(),
+                match row.filter {
+                    Some(ref filter) => b.filter_info(filter),
+                    None => Value::Null,
+                },
+            );
+            items.push(b.item("FilterWheel.SwitchFilter", self_id, f));
             let bin = row.binning.unwrap_or(1);
             let mut exp_fields = Map::new();
             exp_fields.insert("ExposureTime".into(), serde_json::json!(row.exposure_sec));
@@ -421,6 +494,7 @@ impl<'a> NinaSeqBuilder<'a> {
         use ObservatorySessionStep::*;
         let (item_type, fields) = match step {
             ConnectAll => ("Connect.ConnectAllEquipment", Map::new()),
+            DisconnectAll => ("Connect.DisconnectAllEquipment", Map::new()),
             WaitUntilSafe => ("SafetyMonitor.WaitUntilSafe", Map::new()),
             FindHome => ("Telescope.FindHome", Map::new()),
             Park => ("Telescope.ParkScope", Map::new()),
@@ -432,6 +506,16 @@ impl<'a> NinaSeqBuilder<'a> {
             }
             OpenCover => ("FlatDevice.OpenCover", Map::new()),
             CloseCover => ("FlatDevice.CloseCover", Map::new()),
+            DisconnectFlatPanel => {
+                let mut f = Map::new();
+                f.insert("SelectedDevice".into(), Value::String("Flat Panel".into()));
+                ("Connect.DisconnectEquipment", f)
+            }
+            ConnectFlatPanel => {
+                let mut f = Map::new();
+                f.insert("SelectedDevice".into(), Value::String("Flat Panel".into()));
+                ("Connect.ConnectEquipment", f)
+            }
             Cool => {
                 let mut f = Map::new();
                 f.insert("Temperature".into(), serde_json::json!(self.plan.cool_to_c.unwrap_or(0)));
@@ -1616,19 +1700,10 @@ impl ObservatoryDriver for NinaDriver {
             _ => SideOfPier::Unknown,
         };
 
-        let filters = if fw_conn {
-            filter_wheel
-                .get("AvailableFilters")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|f| f.get("Name").and_then(|n| n.as_str()).map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        let filters: Vec<String> = resolve_nina_filter_slots(filter_wheel, profile.as_ref(), &[])
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
 
         let current_filter = if fw_conn {
             filter_wheel
@@ -2055,29 +2130,18 @@ impl ObservatoryDriver for NinaDriver {
         session: &RigSessionConfig,
     ) -> Result<SessionOutline, DriverError> {
         let profile_params = [("active", "true".to_string())];
-        let (profile, camera) = tokio::join!(
+        let (profile, camera, wheel) = tokio::join!(
             self.call_params("read profile", "/profile/show", &profile_params),
             self.read_optional("/equipment/camera/info", Value::Null),
+            self.read_optional("/equipment/filterwheel/info", Value::Null),
         );
-        let equipment = session_equipment(&profile?, &camera.unwrap_or(Value::Null));
-        let wheel = self.call("read filters", "/equipment/filterwheel/info").await?;
-        let avail = wheel
-            .get("AvailableFilters")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
-        let filters: Vec<FilterSlot> = avail
-            .into_iter()
-            .enumerate()
-            .filter_map(|(pos, item)| {
-                item.get("Name")
-                    .and_then(|n| n.as_str())
-                    .map(|name| FilterSlot {
-                        name: name.to_string(),
-                        position: pos,
-                    })
-            })
-            .collect();
+        let profile = profile?;
+        let equipment = session_equipment(&profile, &camera.unwrap_or(Value::Null));
+        let filters = resolve_nina_filter_slots(
+            &wheel.unwrap_or(Value::Null),
+            Some(&profile),
+            &session.known_filters,
+        );
 
         let missing: Vec<&str> = sequence
             .exposures
@@ -2274,11 +2338,13 @@ mod tests {
                 "NINA.Sequencer.SequenceItem.Telescope.FindHome",
                 "NINA.Sequencer.SequenceItem.FlatDevice.ToggleLight",
                 "NINA.Sequencer.SequenceItem.FlatDevice.OpenCover",
+                "NINA.Sequencer.SequenceItem.Connect.DisconnectEquipment",
                 "NINA.Sequencer.SequenceItem.Camera.CoolCamera",
             ]
         );
         assert_eq!(start["Items"]["$values"][3]["OnOff"], false);
-        assert_eq!(start["Items"]["$values"][5]["Temperature"], -10);
+        assert_eq!(start["Items"]["$values"][5]["SelectedDevice"], "Flat Panel");
+        assert_eq!(start["Items"]["$values"][6]["Temperature"], -10);
 
         let targets = &areas[1];
         let target_items = item_types(targets);
@@ -2306,17 +2372,58 @@ mod tests {
             item_types(end),
             [
                 "NINA.Sequencer.SequenceItem.Guider.StopGuiding",
+                "NINA.Sequencer.SequenceItem.Connect.ConnectEquipment",
                 "NINA.Sequencer.SequenceItem.FlatDevice.CloseCover",
                 "NINA.Sequencer.SequenceItem.Telescope.ParkScope",
                 "NINA.Sequencer.SequenceItem.Camera.WarmCamera",
+                "NINA.Sequencer.SequenceItem.Connect.DisconnectAllEquipment",
             ]
         );
+        assert_eq!(end["Items"]["$values"][1]["SelectedDevice"], "Flat Panel");
 
         assert_eq!(
             to_nina_sequence_json(&m42_plan(), &default_plan(), &ha_filter(), Some(true)),
             to_nina_sequence_json(&m42_plan(), &default_plan(), &ha_filter(), Some(true)),
             "the same inputs build byte-identical sequences"
         );
+    }
+
+    #[test]
+    fn disconnect_at_end_false_omits_disconnect_all_equipment() {
+        let config = RigSessionConfig {
+            disconnect_at_end: false,
+            ..RigSessionConfig::default()
+        };
+        let plan = resolve_session(&config, &m42_plan(), FULL_RIG);
+        let parsed = build(&plan, Some(true));
+        let areas = &parsed["Items"]["$values"];
+        let start = &areas[0]["Items"]["$values"][0];
+        assert_eq!(
+            item_types(start),
+            [
+                "NINA.Sequencer.SequenceItem.Connect.ConnectAllEquipment",
+                "NINA.Sequencer.SequenceItem.SafetyMonitor.WaitUntilSafe",
+                "NINA.Sequencer.SequenceItem.Telescope.FindHome",
+                "NINA.Sequencer.SequenceItem.FlatDevice.ToggleLight",
+                "NINA.Sequencer.SequenceItem.FlatDevice.OpenCover",
+                "NINA.Sequencer.SequenceItem.Connect.DisconnectEquipment",
+                "NINA.Sequencer.SequenceItem.Camera.CoolCamera",
+            ]
+        );
+        assert_eq!(start["Items"]["$values"][5]["SelectedDevice"], "Flat Panel");
+
+        let end = &areas[2]["Items"]["$values"][0];
+        assert_eq!(
+            item_types(end),
+            [
+                "NINA.Sequencer.SequenceItem.Guider.StopGuiding",
+                "NINA.Sequencer.SequenceItem.Connect.ConnectEquipment",
+                "NINA.Sequencer.SequenceItem.FlatDevice.CloseCover",
+                "NINA.Sequencer.SequenceItem.Telescope.ParkScope",
+                "NINA.Sequencer.SequenceItem.Camera.WarmCamera",
+            ]
+        );
+        assert_eq!(end["Items"]["$values"][1]["SelectedDevice"], "Flat Panel");
     }
 
     #[test]
@@ -2660,6 +2767,9 @@ mod tests {
         assert!(body.contains("WhenPlugin.When.OnceSafe"));
         // The profile has a focuser but no flat panel, safety monitor or guider.
         assert!(!body.contains("FlatDevice."), "no flat panel steps");
+        assert!(!body.contains("Connect.DisconnectEquipment"), "no flat panel disconnect without flat panel");
+        assert!(!body.contains("Connect.ConnectEquipment"), "no flat panel connect without flat panel");
+        assert!(body.contains("Connect.DisconnectAllEquipment"), "disconnect all enabled by default");
         assert!(!body.contains("SafetyMonitor.WaitUntilSafe"));
         assert!(!body.contains("Guider.StartGuiding"));
         assert!(body.contains("Autofocus.RunAutofocus"));
@@ -2667,6 +2777,174 @@ mod tests {
             outline.startup,
             ["Connect all equipment", "Find home", "Cool the camera to -10 °C"]
         );
-        assert_eq!(outline.teardown, ["Park the mount", "Warm the camera"]);
+        assert_eq!(
+            outline.teardown,
+            ["Park the mount", "Warm the camera", "Disconnect all equipment"]
+        );
+    }
+
+    #[test]
+    fn smart_exposure_keeps_switch_filter_slot_when_filter_is_none() {
+        let mut seq = m42_plan();
+        seq.exposures = vec![SequenceExposure {
+            filter: None,
+            exposure_sec: 120.0,
+            count: 5,
+            gain: None,
+            binning: None,
+        }];
+        let raw = to_nina_sequence_json(&seq, &default_plan(), &[], None);
+        let parsed: Value = serde_json::from_str(&raw).expect("valid JSON");
+        let mut smart_exposures = Vec::new();
+        find_all(&parsed, "NINA.Sequencer.SequenceItem.Imaging.SmartExposure", &mut smart_exposures);
+        assert_eq!(smart_exposures.len(), 1);
+        let items = smart_exposures[0]["Items"]["$values"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert!(items[0]["$type"]
+            .as_str()
+            .unwrap()
+            .starts_with("NINA.Sequencer.SequenceItem.FilterWheel.SwitchFilter"));
+        assert_eq!(items[0]["Filter"], Value::Null);
+        assert!(items[1]["$type"]
+            .as_str()
+            .unwrap()
+            .starts_with("NINA.Sequencer.SequenceItem.Imaging.TakeExposure"));
+        assert_eq!(items[1]["ExposureTime"], 120.0);
+        assert_eq!(items[1]["ImageType"], "LIGHT");
+        assert_eq!(items[1]["Binning"]["X"], 1);
+    }
+
+    #[tokio::test]
+    async fn nina_reads_profile_filters_and_loads_sequence_when_wheel_disconnected() {
+        let loaded = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let app = Router::new()
+            .route("/v2/api/equipment/info", get(|| async {
+                let mut equipment: Map<String, Value> = NINA_EQUIPMENT
+                    .iter()
+                    .map(|&(_, key, _)| (key.into(), serde_json::json!({ "Connected": false })))
+                    .collect();
+                equipment.insert(
+                    "FilterWheel".into(),
+                    serde_json::json!({ "Connected": false, "AvailableFilters": [] }),
+                );
+                Json(serde_json::json!({ "Success": true, "Response": equipment }))
+            }))
+            .route("/v2/api/profile/show", get(|| async {
+                Json(serde_json::json!({
+                    "Success": true,
+                    "Response": {
+                        "FilterWheelSettings": {
+                            "Id": "ASCOM.EFW.FilterWheel",
+                            "FilterWheelFilters": {
+                                "$values": [
+                                    { "Name": "L", "Position": 0 },
+                                    { "_name": "Ha", "_position": 3 }
+                                ]
+                            }
+                        }
+                    }
+                }))
+            }))
+            .route("/v2/api/equipment/filterwheel/info", get(|| async {
+                Json(serde_json::json!({ "Success": true, "Response": { "Connected": false, "AvailableFilters": [] } }))
+            }))
+            .route("/v2/api/equipment/camera/info", get(|| async {
+                Json(serde_json::json!({ "Success": true, "Response": { "Connected": false } }))
+            }))
+            .route("/v2/api/application/plugins", get(|| async {
+                Json(serde_json::json!({ "Success": true, "Response": [] }))
+            }))
+            .route("/v2/api/sequence/load", post({
+                let loaded = loaded.clone();
+                move |body: String| async move {
+                    *loaded.lock().unwrap() = body;
+                    Json(serde_json::json!({ "Success": true, "Response": true }))
+                }
+            }));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let driver = NinaDriver::new(format!("http://127.0.0.1:{port}"));
+        let st = driver.status().await.expect("status");
+        assert_eq!(st.filters, vec!["L", "Ha"]);
+        assert_eq!(st.current_filter, None);
+
+        driver
+            .load_sequence(&m42_plan(), &RigSessionConfig::default())
+            .await
+            .expect("load sequence using profile filters");
+        let parsed: Value = serde_json::from_str(&loaded.lock().unwrap()).unwrap();
+        let mut switches = Vec::new();
+        find_all(&parsed, "NINA.Sequencer.SequenceItem.FilterWheel.SwitchFilter", &mut switches);
+        assert_eq!(switches.len(), 1);
+        assert_eq!(switches[0]["Filter"]["_name"], "Ha");
+        assert_eq!(switches[0]["Filter"]["_position"], 3);
+    }
+
+    #[tokio::test]
+    async fn nina_load_sequence_falls_back_to_known_filters_when_disconnected() {
+        let profile_id = std::sync::Arc::new(std::sync::Mutex::new("ASCOM.EFW.FilterWheel".to_string()));
+        let loaded = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let app = Router::new()
+            .route("/v2/api/profile/show", get({
+                let profile_id = profile_id.clone();
+                move || {
+                    let id = profile_id.lock().unwrap().clone();
+                    async move {
+                        Json(serde_json::json!({
+                            "Success": true,
+                            "Response": { "FilterWheelSettings": { "Id": id } }
+                        }))
+                    }
+                }
+            }))
+            .route("/v2/api/equipment/filterwheel/info", get(|| async {
+                Json(serde_json::json!({ "Success": true, "Response": { "Connected": false, "AvailableFilters": [] } }))
+            }))
+            .route("/v2/api/equipment/camera/info", get(|| async {
+                Json(serde_json::json!({ "Success": true, "Response": { "Connected": false } }))
+            }))
+            .route("/v2/api/application/plugins", get(|| async {
+                Json(serde_json::json!({ "Success": true, "Response": [] }))
+            }))
+            .route("/v2/api/sequence/load", post({
+                let loaded = loaded.clone();
+                move |body: String| async move {
+                    *loaded.lock().unwrap() = body;
+                    Json(serde_json::json!({ "Success": true, "Response": true }))
+                }
+            }));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let driver = NinaDriver::new(format!("http://127.0.0.1:{port}"));
+        let session = RigSessionConfig {
+            known_filters: vec!["L".into(), "Ha".into()],
+            ..RigSessionConfig::default()
+        };
+        driver
+            .load_sequence(&m42_plan(), &session)
+            .await
+            .expect("load sequence using remembered filters");
+        let parsed: Value = serde_json::from_str(&loaded.lock().unwrap()).unwrap();
+        let mut switches = Vec::new();
+        find_all(&parsed, "NINA.Sequencer.SequenceItem.FilterWheel.SwitchFilter", &mut switches);
+        assert_eq!(switches[0]["Filter"]["_name"], "Ha");
+        assert_eq!(switches[0]["Filter"]["_position"], 1);
+
+        *profile_id.lock().unwrap() = "No_Device".to_string();
+        let err = driver
+            .load_sequence(&m42_plan(), &session)
+            .await
+            .expect_err("explicit No_Device filter wheel must not use remembered filters");
+        assert!(matches!(err, DriverError::Refused { .. }));
     }
 }

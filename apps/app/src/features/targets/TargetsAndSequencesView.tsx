@@ -131,6 +131,8 @@ export function TargetsAndSequencesView({
   const session = rigSession(
     config?.rigs.find((rig) => rig.id === (activeRigId ?? config.defaultRigId)) ?? config?.rigs[0],
   );
+  const rigFilters =
+    status?.filters && status.filters.length > 0 ? status.filters : (session.knownFilters ?? []);
   const savedSequences = allSequences.filter(
     (seq) => seq.rigId === undefined || activeRigId === undefined || seq.rigId === activeRigId,
   );
@@ -220,7 +222,7 @@ export function TargetsAndSequencesView({
   const openEditor = (sequence?: ObservatorySequence, from?: Framing) => {
     const base = sequence
       ? sequenceToDraft(sequence)
-      : emptySequenceDraft(status?.filters?.[0], session.exposureSec);
+      : emptySequenceDraft(rigFilters[0], session.exposureSec);
     const initial = from
       ? {
           ...base,
@@ -274,7 +276,7 @@ export function TargetsAndSequencesView({
           initial={editor.initial}
           editingName={editor.editing?.name}
           existingNames={allSequences.map((seq) => seq.name)}
-          filters={status?.filters ?? []}
+          filters={rigFilters}
           session={session}
           canLoad={canSequence && online}
           onSave={saveSequence}

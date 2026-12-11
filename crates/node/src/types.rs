@@ -737,6 +737,7 @@ pub enum MountPayload {
 #[serde(rename_all = "camelCase")]
 pub enum ObservatorySessionStep {
     ConnectAll,
+    DisconnectAll,
     WaitUntilSafe,
     FindHome,
     Park,
@@ -744,6 +745,8 @@ pub enum ObservatorySessionStep {
     FlatLightOff,
     OpenCover,
     CloseCover,
+    DisconnectFlatPanel,
+    ConnectFlatPanel,
     Cool,
     Warm,
     StopGuiding,
@@ -772,6 +775,8 @@ pub struct RigSessionConfig {
     /// Camera setpoint in °C; `None` skips cooling and warming.
     pub cool_to_c: Option<i32>,
     pub warm_at_end: bool,
+    /// Disconnect all equipment as the final teardown step.
+    pub disconnect_at_end: bool,
     /// Wait for astronomical dusk before imaging and stop at astronomical dawn.
     pub wait_for_dark: bool,
     /// Wait for the target to climb above `min_altitude_deg` and stop when it sinks below.
@@ -790,6 +795,9 @@ pub struct RigSessionConfig {
     /// Roles for filters whose names don't say what they are, keyed by filter name.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub filter_roles: BTreeMap<String, FilterRole>,
+    /// Last-known filter names in wheel slot order, updated whenever the wheel reports filters.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub known_filters: Vec<String>,
 }
 
 impl Default for RigSessionConfig {
@@ -799,6 +807,7 @@ impl Default for RigSessionConfig {
             end_position: MountPosition::Park,
             cool_to_c: Some(-10),
             warm_at_end: true,
+            disconnect_at_end: true,
             wait_for_dark: true,
             wait_for_target: true,
             min_altitude_deg: 30,
@@ -808,11 +817,21 @@ impl Default for RigSessionConfig {
             center: true,
             exposure_sec: 300,
             filter_roles: BTreeMap::new(),
+            known_filters: Vec::new(),
         }
     }
 }
 
 impl RigSessionConfig {
+    pub fn normalize(&mut self) {
+        self.known_filters = self
+            .known_filters
+            .drain(..)
+            .map(|f| f.trim().to_string())
+            .filter(|f| !f.is_empty())
+            .collect();
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if let Some(cool) = self.cool_to_c {
             if !(-50..=30).contains(&cool) {
@@ -1099,6 +1118,7 @@ impl RigConfig {
                 session,
                 ..
             } => {
+                session.normalize();
                 session.validate()?;
                 *id = id.trim().to_string();
                 *name = name.trim().to_string();
@@ -1119,6 +1139,7 @@ impl RigConfig {
             }
             Self::Indi { id, name, host, port, session, .. } => {
                 if let Some(session) = session {
+                    session.normalize();
                     session.validate()?;
                 }
                 *id = id.trim().to_string();

@@ -196,6 +196,7 @@ pub struct RigService {
     discover_options: Option<DiscoverLocalOptions>,
     runtimes: Mutex<HashMap<String, Arc<RigRuntime>>>,
     indi_cache: Mutex<HashMap<String, CachedIndiEntry>>,
+    config_write_lock: Mutex<()>,
     camera: Arc<CameraManager>,
     hand_moves: HandMoves,
 }
@@ -208,7 +209,72 @@ impl RigService {
             discover_options,
             runtimes: Mutex::new(HashMap::new()),
             indi_cache: Mutex::new(HashMap::new()),
+            config_write_lock: Mutex::new(()),
             hand_moves: HandMoves::default(),
+        }
+    }
+
+    async fn resolve_and_remember_filters(
+        &self,
+        rig: &RigConfig,
+        devices: &[DeviceState],
+        live_filters: &[String],
+    ) -> Vec<String> {
+        let cleaned: Vec<String> = live_filters
+            .iter()
+            .map(|f| f.trim().to_string())
+            .filter(|f| !f.is_empty())
+            .collect();
+        let filter_wheel_unconfigured = devices
+            .iter()
+            .find(|d| d.kind == DeviceKind::FilterWheel)
+            .is_some_and(|d| !d.connected && d.configured == Some(false));
+
+        if !cleaned.is_empty() {
+            if matches!(rig, RigConfig::Nina { .. } | RigConfig::Indi { .. })
+                && rig.session().known_filters != cleaned
+            {
+                let _guard = self.config_write_lock.lock().await;
+                if let Ok(mut cfg) = load_node_config(&self.base_dir).await {
+                    if let Some(target_rig) = cfg
+                        .observatory
+                        .rigs
+                        .iter_mut()
+                        .find(|r| r.id() == rig.id())
+                    {
+                        let changed = match target_rig {
+                            RigConfig::Nina { session, .. } => {
+                                if session.known_filters != cleaned {
+                                    session.known_filters = cleaned.clone();
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            RigConfig::Indi { session, .. } => {
+                                let current = session.get_or_insert_with(RigSessionConfig::default);
+                                if current.known_filters != cleaned {
+                                    current.known_filters = cleaned.clone();
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            _ => false,
+                        };
+                        if changed {
+                            let _ = save_node_config(&self.base_dir, cfg).await;
+                        }
+                    }
+                }
+            }
+            return cleaned;
+        }
+
+        if filter_wheel_unconfigured {
+            Vec::new()
+        } else {
+            rig.session().known_filters
         }
     }
 
@@ -686,7 +752,10 @@ impl RigService {
             async { runtime.loaded_sequence.lock().await.clone() },
             self.camera.pier_camera_status(&settings),
         );
-        let status = status_res?;
+        let mut status = status_res?;
+        status.filters = self
+            .resolve_and_remember_filters(&rig, &status.devices, &status.filters)
+            .await;
         let loaded_sequence = resolve_loaded_sequence_name(status.sequence.as_ref(), last_loaded.as_ref());
         let saved_sequences = settings
             .sequences
@@ -826,7 +895,7 @@ impl RigService {
             }
         };
 
-        let st = match driver.status().await {
+        let mut st = match driver.status().await {
             Ok(s) => s,
             Err(err) => {
                 return ObservatoryStatus {
@@ -856,6 +925,9 @@ impl RigService {
                 };
             }
         };
+        st.filters = self
+            .resolve_and_remember_filters(&resolved, &st.devices, &st.filters)
+            .await;
 
         let (recent_images, image_queue) = if driver.capabilities().imaging {
             let (imgs, snap) = runtime.images.annotate(&st.recent_images).await;
@@ -1215,5 +1287,179 @@ impl RigService {
         for (_, rt) in runtimes.drain() {
             rt.images.dispose();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::planning::CameraSensor;
+    use axum::{routing::get, Json, Router};
+    use serde_json::{json, Map, Value};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn remembers_filters_across_wheel_disconnect_and_updates_when_changed() {
+        let wheel_connected = Arc::new(AtomicBool::new(true));
+        let filters = Arc::new(std::sync::Mutex::new(vec![
+            "L".to_string(),
+            "R".to_string(),
+            "G".to_string(),
+            "B".to_string(),
+            "Ha".to_string(),
+            "OIII".to_string(),
+            "SII".to_string(),
+        ]));
+
+        let wc = Arc::clone(&wheel_connected);
+        let fl = Arc::clone(&filters);
+        let app = Router::new()
+            .route("/v2/api/version", get(|| async { Json(json!({ "Success": true, "Response": "3.1.2.0" })) }))
+            .route("/v2/api/equipment/info", get(move || {
+                let wc = Arc::clone(&wc);
+                let fl = Arc::clone(&fl);
+                async move {
+                    let connected = wc.load(Ordering::Relaxed);
+                    let avail: Vec<Value> = if connected {
+                        fl.lock()
+                            .unwrap()
+                            .iter()
+                            .enumerate()
+                            .map(|(id, name)| json!({ "Name": name, "Id": id }))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    let mut eq = Map::new();
+                    for kind in [
+                        "Mount",
+                        "Camera",
+                        "Focuser",
+                        "FlatDevice",
+                        "Rotator",
+                        "Guider",
+                        "Dome",
+                        "Switch",
+                        "WeatherData",
+                        "SafetyMonitor",
+                    ] {
+                        eq.insert(kind.into(), json!({ "Connected": false }));
+                    }
+                    eq.insert(
+                        "Mount".into(),
+                        json!({
+                            "Connected": true,
+                            "Name": "AM5",
+                            "RightAscension": 5.5,
+                            "Declination": -5.4,
+                            "Altitude": 45.0,
+                            "Azimuth": 180.0,
+                            "SiteLatitude": 33.4,
+                            "SiteLongitude": -112.1,
+                            "SiteElevation": 350.0,
+                            "AtPark": false,
+                            "TrackingEnabled": true,
+                            "Slewing": false
+                        }),
+                    );
+                    eq.insert(
+                        "FilterWheel".into(),
+                        json!({
+                            "Connected": connected,
+                            "Name": if connected { "EFW" } else { "" },
+                            "AvailableFilters": avail
+                        }),
+                    );
+                    Json(json!({ "Success": true, "Response": eq }))
+                }
+            }))
+            .route("/v2/api/profile/show", get(|| async {
+                Json(json!({
+                    "Success": true,
+                    "Response": {
+                        "FilterWheelSettings": { "Id": "ASCOM.EFW.FilterWheel" },
+                        "AstrometrySettings": { "Latitude": 33.4, "Longitude": -112.1, "Elevation": 350.0 }
+                    }
+                }))
+            }))
+            .route("/v2/api/sequence/json", get(|| async { Json(json!({ "Success": true, "Response": [] })) }))
+            .route("/v2/api/image-history", get(|| async { Json(json!({ "Success": true, "Response": [] })) }));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let service = RigService::new(dir.path().to_path_buf(), None);
+        let cfg = NodeServerConfig {
+            version: 1,
+            token: "test-token".into(),
+            observatory: ObservatorySettings {
+                rigs: vec![RigConfig::Nina {
+                    id: "nina".into(),
+                    name: "NINA".into(),
+                    host: "127.0.0.1".into(),
+                    port,
+                    executable_path: String::new(),
+                    profile_id: String::new(),
+                    auto_start: false,
+                    session: RigSessionConfig::default(),
+                }],
+                ..ObservatorySettings::default()
+            },
+        };
+        save_node_config(dir.path(), cfg).await.unwrap();
+
+        let expected_mono = vec![
+            "L".to_string(),
+            "R".to_string(),
+            "G".to_string(),
+            "B".to_string(),
+            "Ha".to_string(),
+            "OIII".to_string(),
+            "SII".to_string(),
+        ];
+        let st1 = service.status(None).await;
+        assert_eq!(st1.filters, Some(expected_mono.clone()));
+        assert_eq!(service.rig_session(None).await.unwrap().known_filters, expected_mono);
+
+        // Disconnect the filter wheel: status, driver_status, and night_plan still know its filters.
+        wheel_connected.store(false, Ordering::Relaxed);
+        let st2 = service.status(None).await;
+        assert_eq!(st2.filters, Some(expected_mono.clone()));
+        let drv = service.driver_status(None).await.unwrap();
+        assert_eq!(drv.inner.filters, expected_mono);
+
+        let report = service
+            .night_plan(
+                NightQuery {
+                    target: Some("M42".into()),
+                    from: Some(
+                        chrono::DateTime::parse_from_rfc3339("2026-12-10T00:00:00Z")
+                            .unwrap()
+                            .with_timezone(&chrono::Utc),
+                    ),
+                    ..NightQuery::default()
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(report.sensor, Some(CameraSensor::Mono));
+        assert_eq!(report.filters.len(), 7);
+        let plan = report.plan.expect("night plan should allocate exposures");
+        assert_ne!(plan.filter_set.as_deref(), Some("osc"));
+        assert!(plan.exposures.iter().all(|e| e.filter.is_some() && e.count >= 1));
+
+        // Reconnect with a changed filter set: remembered filters update immediately.
+        let updated_filters = vec!["L-eXtreme".to_string(), "UV/IR Cut".to_string()];
+        *filters.lock().unwrap() = updated_filters.clone();
+        wheel_connected.store(true, Ordering::Relaxed);
+        let st3 = service.status(None).await;
+        assert_eq!(st3.filters, Some(updated_filters.clone()));
+        assert_eq!(service.rig_session(None).await.unwrap().known_filters, updated_filters);
     }
 }
