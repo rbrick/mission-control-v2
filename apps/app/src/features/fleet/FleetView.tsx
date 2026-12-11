@@ -5,6 +5,7 @@ import * as React from "react";
 import { ActivityIndicator, Image, Platform, Pressable, View } from "react-native";
 
 import { StatusPill } from "../../components/StatusPill";
+import { FramePreview } from "../../components/FramePreview";
 import { Alert, AlertDescription } from "../../components/ui/alert";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
@@ -41,17 +42,7 @@ function LastFrame({ rig }: { readonly rig: FleetRig }) {
           </View>
         </>
       ) : image?.state === "ready" ? (
-        Platform.OS === "web" ? (
-          <img
-            src={image.uri}
-            alt={last?.targetName || rig.name}
-            decoding="async"
-            onError={onDecodeError}
-            style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
-          />
-        ) : (
-          <Image source={{ uri: image.uri }} onError={onDecodeError} resizeMode="cover" style={{ width: "100%", height: "100%" }} />
-        )
+        <FramePreview uri={image.uri} alt={last?.targetName || rig.name} fit="cover" onError={onDecodeError} />
       ) : (
         <View className="flex-1 items-center justify-center gap-2">
           {rig.error ? (

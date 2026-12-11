@@ -29,7 +29,7 @@ export type ObservatoryCameraSocketEvent =
   | { readonly type: "ready"; readonly value: ObservatoryCameraStreamReady }
   | { readonly type: "frame"; readonly value: ObservatoryCameraFrame }
   | { readonly type: "error"; readonly code: "connection" | "metadata" | "frame" }
-  | { readonly type: "closed"; readonly code: number };
+  | { readonly type: "closed"; readonly code: number; readonly reason: string };
 
 export const openObservatoryCameraSocket = (input: {
   readonly url: string;
@@ -59,7 +59,7 @@ export const openObservatoryCameraSocket = (input: {
     input.onEvent({ type: "frame", value: frame });
   });
   socket.addEventListener("error", () => input.onEvent({ type: "error", code: "connection" }));
-  socket.addEventListener("close", ({ code }) => input.onEvent({ type: "closed", code }));
+  socket.addEventListener("close", ({ code, reason }) => input.onEvent({ type: "closed", code, reason }));
   const close = () => socket.close(1000, "viewer closed");
   input.signal.addEventListener("abort", close, { once: true });
   if (input.signal.aborted) close();

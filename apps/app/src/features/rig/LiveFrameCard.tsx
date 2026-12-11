@@ -1,8 +1,9 @@
 import type { ObservatoryStatus } from "@discovery/protocol/observatory";
 import { ArrowLeftRight, Columns2, Image as ImageIcon, ImageOff, Video, VideoOff } from "lucide-react-native";
 import * as React from "react";
-import { ActivityIndicator, Image, Platform, Pressable, View } from "react-native";
+import { ActivityIndicator, Pressable, View } from "react-native";
 
+import { FramePreview } from "../../components/FramePreview";
 import { Button } from "../../components/ui/button";
 import { Text } from "../../components/ui/text";
 import { ago } from "../../lib/rigStatus";
@@ -29,17 +30,7 @@ function LatestFrame({ status }: { readonly status: ObservatoryStatus }) {
   return (
     <View className="flex-1 bg-black">
       {image?.state === "ready" ? (
-        Platform.OS === "web" ? (
-          <img
-            src={image.uri}
-            alt={last?.targetName || "Latest frame"}
-            decoding="async"
-            onError={onDecodeError}
-            style={{ width: "100%", height: "100%", objectFit: "contain", display: "block" }}
-          />
-        ) : (
-          <Image source={{ uri: image.uri }} onError={onDecodeError} resizeMode="contain" style={{ width: "100%", height: "100%" }} />
-        )
+        <FramePreview uri={image.uri} alt={last?.targetName || "Latest frame"} onError={onDecodeError} />
       ) : (
         <View className="flex-1 items-center justify-center gap-2 px-6">
           {image?.state === "loading" ? (

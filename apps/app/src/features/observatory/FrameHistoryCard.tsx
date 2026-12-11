@@ -1,7 +1,8 @@
 import type { ObservatoryStatus } from "@discovery/protocol/observatory";
 import { ChevronLeft, ChevronRight, Image as ImageIcon } from "lucide-react-native";
 import * as React from "react";
-import { ActivityIndicator, Image, Pressable, View } from "react-native";
+import { ActivityIndicator, Pressable, View } from "react-native";
+import { FramePreview } from "../../components/FramePreview";
 
 import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../../components/ui/card";
@@ -139,11 +140,7 @@ export function FrameHistoryCard({
           style={{ height: 240 }}
         >
           {cachedUri ? (
-            <Image
-              source={{ uri: cachedUri }}
-              resizeMode="contain"
-              style={{ width: "100%", height: "100%" }}
-            />
+            <FramePreview uri={cachedUri} alt={selected.targetName || "Frame preview"} />
           ) : failed ? (
             <View className="items-center gap-2 px-4">
               <Text className="text-center text-xs text-white">{statusLabel}</Text>
@@ -206,11 +203,7 @@ export function FrameHistoryCard({
                 >
                   <View className="items-center justify-center bg-black" style={{ height: 56 }}>
                     {thumb ? (
-                      <Image
-                        source={{ uri: thumb }}
-                        resizeMode="cover"
-                        style={{ width: "100%", height: "100%" }}
-                      />
+                      <FramePreview uri={thumb} alt={frame.targetName || "Frame preview"} fit="cover" />
                     ) : (
                       <ImageIcon size={16} color="#71717a" />
                     )}

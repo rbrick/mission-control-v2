@@ -437,6 +437,16 @@ fn window_chrome() -> tauri::plugin::TauriPlugin<tauri::Wry> {
 }
 
 fn main() {
+    // WebView2 can hang the window while initializing its hardware video decoder.
+    // Set this before creating the first WebView, including the launcher.
+    #[cfg(target_os = "windows")]
+    {
+        let mut arguments =
+            std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").unwrap_or_default();
+        arguments.push(" --disable-accelerated-video-decode");
+        std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", arguments);
+    }
+
     // WebKitGTK's DMABUF renderer frequently deadlocks the window on Linux when
     // hardware-accelerated <video> (MSE/GStreamer) activates. Allow explicit override.
     #[cfg(target_os = "linux")]

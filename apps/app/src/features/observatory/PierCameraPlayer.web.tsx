@@ -5,6 +5,7 @@ import { ActivityIndicator, View } from "react-native";
 
 import { Button } from "../../components/ui/button";
 import { Text } from "../../components/ui/text";
+import { isDesktopShell } from "../../lib/desktopShell";
 
 export type CameraStreamState = "connecting" | "streaming" | "unsupported" | "error";
 
@@ -24,10 +25,12 @@ const CONNECT_TIMEOUT_MS = 90_000;
 const FRAME_FLUSH_MS = 150;
 // The camera can expose for 60 s, then needs time to read out and buffer video for playback.
 const FIRST_FRAME_TIMEOUT_MS = 90_000;
+const DECODER_TIMEOUT_MS = 15_000;
 
-const MediaSourceType: typeof MediaSource | undefined =
-  (globalThis as { ManagedMediaSource?: typeof MediaSource }).ManagedMediaSource ??
-  globalThis.MediaSource;
+const managedMediaSource = (globalThis as { ManagedMediaSource?: typeof MediaSource }).ManagedMediaSource;
+const MediaSourceType: typeof MediaSource | undefined = isDesktopShell()
+  ? globalThis.MediaSource ?? managedMediaSource
+  : managedMediaSource ?? globalThis.MediaSource;
 
 export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: PierCameraPlayerProps) {
   const videoRef = React.useRef<HTMLVideoElement>(null);
@@ -52,9 +55,12 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
     const start = () => {
       if (abort.signal.aborted) return;
       const mediaSource = new MediaSourceType();
-      objectUrl = URL.createObjectURL(mediaSource);
-      video.disableRemotePlayback = true;
-      video.src = objectUrl;
+      const desktop = isDesktopShell();
+      if (!desktop) {
+        objectUrl = URL.createObjectURL(mediaSource);
+        video.disableRemotePlayback = true;
+        video.src = objectUrl;
+      }
       const muxer = createFmp4Muxer();
       const queue: Fmp4Output[] = [];
       let sourceBuffer: SourceBuffer | undefined;
@@ -64,6 +70,8 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
 
       const failStream = (reason?: string) => {
         if (abort.signal.aborted) return;
+        clearTimeout(connectTimer);
+        clearTimeout(frameTimer);
         if (reason) {
           console.warn("[pier-cam]", reason);
           setFailureReason(reason);
@@ -154,6 +162,7 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
       };
 
       const enqueue = (outputs: ReadonlyArray<Fmp4Output>) => {
+        if (abort.signal.aborted) return;
         for (const output of outputs) {
           if (output.type === "media") {
             if (waitForKeyframe && !output.keyframe) continue;
@@ -165,6 +174,18 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
             }
           }
           queue.push(output);
+        }
+        // Open the decoder only after a complete keyframe is available.
+        if (objectUrl === null && queue.some((output) => output.type === "media")) {
+          try {
+            objectUrl = URL.createObjectURL(mediaSource);
+            video.disableRemotePlayback = true;
+            video.src = objectUrl;
+            void video.play().catch(() => undefined);
+            waitFor(DECODER_TIMEOUT_MS, "Pier camera sent video, but playback did not start.");
+          } catch (cause) {
+            failStream(`Could not open the video decoder: ${String(cause)}`);
+          }
         }
         pump();
       };
@@ -182,7 +203,9 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
       video.addEventListener("canplay", () => void video.play().catch(() => undefined), {
         signal: abort.signal,
       });
-      video.addEventListener("error", () => failStream("video element error"), { signal: abort.signal });
+      video.addEventListener("error", () => {
+        failStream(video.error?.message || "The video decoder could not play the pier camera stream.");
+      }, { signal: abort.signal });
 
       void (async () => {
         try {
@@ -202,7 +225,7 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
               }
               if (event.type === "closed") {
                 if (!abort.signal.aborted) {
-                  failStream(`socket closed (code ${event.code})`);
+                  failStream(event.reason || `Camera connection closed (code ${event.code}).`);
                 }
                 return;
               }
@@ -211,14 +234,16 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
                   clearTimeout(connectTimer);
                   setState("unsupported");
                   abort.abort();
-                } else if (!streaming) {
+                } else if (!streaming && (!desktop || objectUrl === null)) {
                   waitFor(FIRST_FRAME_TIMEOUT_MS, "Timed out waiting for first pier camera frame.");
                 }
                 return;
               }
               clearTimeout(frameTimer);
               enqueue(muxer.push(event.value));
-              frameTimer = setTimeout(() => enqueue(muxer.flush()), FRAME_FLUSH_MS);
+              if (!abort.signal.aborted) {
+                frameTimer = setTimeout(() => enqueue(muxer.flush()), FRAME_FLUSH_MS);
+              }
             },
           });
         } catch (cause) {
@@ -236,10 +261,12 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
       clearTimeout(connectTimer);
       clearTimeout(frameTimer);
       abort.abort();
-      video.pause();
-      video.removeAttribute("src");
-      video.load();
-      if (objectUrl !== null) URL.revokeObjectURL(objectUrl);
+      if (objectUrl !== null) {
+        video.pause();
+        video.removeAttribute("src");
+        video.load();
+        URL.revokeObjectURL(objectUrl);
+      }
     };
   }, [resolveStreamUrl, rigId, attempt]);
 

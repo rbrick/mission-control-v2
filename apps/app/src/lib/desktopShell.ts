@@ -19,6 +19,10 @@ function shell(): DesktopShell | undefined {
   return (window as unknown as { discoveryDesktop?: DesktopShell }).discoveryDesktop;
 }
 
+export function isDesktopShell(): boolean {
+  return shell() !== undefined;
+}
+
 export function parseDesktopShellState(value: unknown): DesktopShellState | null {
   if (typeof value !== "object" || value === null) return null;
   const { version, autoUpdate, canUpdate } = value as Record<string, unknown>;
