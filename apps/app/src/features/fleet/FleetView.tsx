@@ -20,7 +20,6 @@ import { imageTargetPrompt } from "../targets/TargetGrid";
 const FRAME_ASPECT = 16 / 10;
 
 function LastFrame({ rig }: { readonly rig: FleetRig }) {
-  const last = rig.status?.recentImages?.at(-1);
   const activity = rigActivity(rig.status, rig.error);
   const { client, rigId } = rig;
   const resolveStreamUrl = React.useCallback(
@@ -29,7 +28,11 @@ function LastFrame({ rig }: { readonly rig: FleetRig }) {
   );
   // A rig that isn't imaging has nothing new to show, so look at the pier instead.
   const pierCam = !rig.error && rig.status?.pierCamera.state === "online" && !rig.status.sequence?.running;
-  const { image, onDecodeError } = useFrameImage(rig.client, rig.rigId, pierCam ? undefined : last?.index, last?.takenAt);
+  const frames = pierCam ? undefined : rig.status?.recentImages;
+  const { image } = useFrameImage(client, rigId, frames);
+  const last = image?.state === "ready"
+    ? frames?.find((frame) => frame.index === image.frame.index && frame.takenAt === image.frame.takenAt)
+    : undefined;
 
   return (
     <View className="overflow-hidden bg-black" style={{ aspectRatio: FRAME_ASPECT }}>
@@ -42,7 +45,7 @@ function LastFrame({ rig }: { readonly rig: FleetRig }) {
           </View>
         </>
       ) : image?.state === "ready" ? (
-        <FramePreview uri={image.uri} alt={last?.targetName || rig.name} fit="cover" onError={onDecodeError} />
+        <FramePreview uri={image.uri} alt={last?.targetName || rig.name} fit="cover" onError={image.onDecodeError} />
       ) : (
         <View className="flex-1 items-center justify-center gap-2">
           {rig.error ? (
@@ -55,7 +58,7 @@ function LastFrame({ rig }: { readonly rig: FleetRig }) {
           ) : (
             <>
               <ImageOff size={18} color="#52525b" />
-              <Text className="text-xs text-zinc-500">No frames yet</Text>
+              <Text className="text-xs text-zinc-500">{image?.state === "failed" ? "Frame preview unavailable" : "No frames yet"}</Text>
             </>
           )}
         </View>

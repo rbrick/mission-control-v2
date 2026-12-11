@@ -24,13 +24,15 @@ const MODES: ReadonlyArray<{ id: StageMode; label: string; Icon: typeof Video }>
 
 function LatestFrame({ status }: { readonly status: ObservatoryStatus }) {
   const { client, activeRigId } = useNode();
-  const last = status.recentImages?.at(-1);
-  const { image, retry, onDecodeError } = useFrameImage(client, activeRigId, last?.index, last?.takenAt);
+  const { image, retry } = useFrameImage(client, activeRigId, status.recentImages);
+  const last = image?.state === "ready"
+    ? status.recentImages?.find((frame) => frame.index === image.frame.index && frame.takenAt === image.frame.takenAt)
+    : undefined;
 
   return (
     <View className="flex-1 bg-black">
       {image?.state === "ready" ? (
-        <FramePreview uri={image.uri} alt={last?.targetName || "Latest frame"} onError={onDecodeError} />
+        <FramePreview uri={image.uri} alt={last?.targetName || "Latest frame"} onError={image.onDecodeError} />
       ) : (
         <View className="flex-1 items-center justify-center gap-2 px-6">
           {image?.state === "loading" ? (
@@ -66,7 +68,9 @@ function LatestFrame({ status }: { readonly status: ObservatoryStatus }) {
               .filter(Boolean)
               .join("   ")}
           </Text>
-          <Text className="text-xs text-zinc-300">{ago(last.takenAt)}</Text>
+          <Text className="text-xs text-zinc-300">
+            {image?.state === "ready" && image.isFallback ? `Earlier frame · ${ago(last.takenAt)}` : ago(last.takenAt)}
+          </Text>
         </View>
       ) : null}
     </View>
