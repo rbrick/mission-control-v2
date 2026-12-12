@@ -81,6 +81,22 @@ export const ObservatoryRigSummary = Schema.Struct({
 export type ObservatoryRigSummary = typeof ObservatoryRigSummary.Type;
 
 /** The rig as its provider driver reports it; `control` explains why the rest may be missing. */
+export const ObservatorySequenceStepState = Schema.Literals(["pending", "running", "done", "failed", "skipped"]);
+export type ObservatorySequenceStepState = typeof ObservatorySequenceStepState.Type;
+
+/** One step of the loaded sequence, named for people ("Cool camera to −10 °C"). */
+export const ObservatorySequenceStep = Schema.Struct({
+  name: Schema.String,
+  state: ObservatorySequenceStepState,
+  /** The part of the night the step belongs to: "Start", "Targets" or "End" for NINA. */
+  area: Schema.optionalKey(Schema.String),
+  /** Frames taken so far, for a capture step. */
+  completed: Schema.optionalKey(Schema.Int),
+  /** Frames the capture step will take. */
+  total: Schema.optionalKey(Schema.Int),
+});
+export type ObservatorySequenceStep = typeof ObservatorySequenceStep.Type;
+
 export const ObservatoryStatus = Schema.Struct({
   rigId: Schema.optionalKey(Schema.String),
   rigName: Schema.optionalKey(Schema.String),
@@ -154,6 +170,8 @@ export const ObservatoryStatus = Schema.Struct({
       running: Schema.Boolean,
       runningPath: Schema.Array(Schema.String),
       loadedName: Schema.optionalKey(Schema.String),
+      /** The loaded sequence as a flat list of steps, in run order. */
+      steps: Schema.optionalKey(Schema.Array(ObservatorySequenceStep)),
     }),
   ),
   /** This session's last frames, oldest first. */

@@ -298,6 +298,36 @@ pub struct SequenceStatus {
     pub running_path: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub loaded_name: Option<String>,
+    /// The loaded sequence as a flat list of steps, in run order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<SequenceStep>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SequenceStepState {
+    Pending,
+    Running,
+    Done,
+    Failed,
+    Skipped,
+}
+
+/// One step of the loaded sequence, named for people ("Cool camera to -10 °C").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SequenceStep {
+    pub name: String,
+    pub state: SequenceStepState,
+    /// The part of the night the step belongs to: "Start", "Targets" or "End" for NINA.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub area: Option<String>,
+    /// Frames taken so far, for a capture step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed: Option<u32>,
+    /// Frames the capture step will take.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

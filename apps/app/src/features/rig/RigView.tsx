@@ -16,6 +16,7 @@ import { PierCameraCard } from "../observatory/PierCameraCard";
 import { ProvidersSettingsView } from "../providers/ProvidersSettingsView";
 import { DeleteTelescopeButton } from "../providers/DeleteTelescopeButton";
 import { RigSessionCard } from "../providers/RigSessionCard";
+import { SequenceStepsCard } from "../sequences/SequenceSteps";
 import { TargetsAndSequencesView } from "../targets/TargetsAndSequencesView";
 import { EquipmentCard } from "./EquipmentCard";
 import { LiveFrameCard } from "./LiveFrameCard";
@@ -289,7 +290,10 @@ export function RigView({
           </View>
         )
       ) : tab === "plan" ? (
-        <TargetsAndSequencesView onAskAgent={onAsk} />
+        <View className="gap-4">
+          {status?.sequence?.steps && status.sequence.steps.length > 0 ? <SequenceStepsCard sequence={status.sequence} /> : null}
+          <TargetsAndSequencesView onAskAgent={onAsk} />
+        </View>
       ) : tab === "frames" ? (
         <View className="gap-4">
           {status?.recentImages && status.recentImages.length > 0 ? (

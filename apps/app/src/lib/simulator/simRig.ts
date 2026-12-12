@@ -11,6 +11,8 @@ import type {
   ObservatoryDeviceKind,
   ObservatoryEquipmentCommand,
   ObservatoryGuiding,
+  ObservatorySequenceStep,
+  ObservatorySequenceStepState,
   ObservatoryStatus,
 } from "@discovery/protocol/observatory";
 
@@ -37,6 +39,44 @@ const GUIDE_STEP_MS = 2_000;
 export const HAND_MOVE_TIMEOUT_MS = 1_200;
 export const SIM_FILTERS = ["L", "R", "G", "B", "Ha", "OIII", "SII"] as const;
 const SITE = { latitudeDeg: 51.5, longitudeDeg: -0.1 };
+const SIM_FRAMES = 36;
+
+/**
+ * A scripted night for the loaded target, as crates/node/src/drivers/sim.rs scripts it: setup
+ * steps take a few seconds each, then one frame per exposure cycle. `elapsedMs` is null until it runs.
+ */
+export function simSteps(target: string, filter: string, elapsedMs: number | null): ObservatorySequenceStep[] {
+  let t = elapsedMs === null ? -1 : elapsedMs / 1000;
+  const advance = (len: number): ObservatorySequenceStepState => {
+    if (t < 0) return "pending";
+    if (t < len) {
+      t = -1;
+      return "running";
+    }
+    t -= len;
+    return "done";
+  };
+  const setup: ReadonlyArray<readonly [string, string, number]> = [
+    ["Start", "Connect all equipment", 2],
+    ["Start", "Cool camera to −10 °C", 8],
+    ["Targets", `Slew and center ${target}`, 6],
+    ["Targets", `Autofocus on ${filter}`, 15],
+    ["Targets", "Start guiding", 4],
+  ];
+  const steps: ObservatorySequenceStep[] = setup.map(([area, name, len]) => ({ name, area, state: advance(len) }));
+  const cycle = EXPOSURE_CYCLE_MS / 1000;
+  const frames = t < 0 ? 0 : Math.min(SIM_FRAMES, Math.floor(t / cycle));
+  const capture = advance(cycle * SIM_FRAMES);
+  steps.push({
+    name: `Capture ${filter} ${EXPOSURE_MS / 1000}s`,
+    area: "Targets",
+    state: capture,
+    completed: capture === "done" ? SIM_FRAMES : frames,
+    total: SIM_FRAMES,
+  });
+  for (const name of ["Stop guiding", "Park mount", "Warm camera"]) steps.push({ name, area: "End", state: advance(3) });
+  return steps;
+}
 
 type MountGoal = "park" | "unpark" | "home" | "slew";
 
@@ -375,7 +415,12 @@ export class SimRig {
       sequence: {
         running,
         runningPath: running ? ["Simulated session", this.loaded ?? "M42", `${SIM_FILTERS[this.filter]} exposures`] : [],
-        ...(this.loaded ? { loadedName: this.loaded } : {}),
+        ...(this.loaded
+          ? {
+              loadedName: this.loaded,
+              steps: simSteps(this.loaded, SIM_FILTERS[this.filter] ?? "L", this.runningSince === null ? null : now - this.runningSince),
+            }
+          : {}),
       },
       recentImages: [],
       pierCamera: { state: "notConfigured" },

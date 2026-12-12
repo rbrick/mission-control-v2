@@ -973,6 +973,7 @@ impl RigService {
                 running: seq.running,
                 running_path: seq.running_path,
                 loaded_name,
+                steps: seq.steps,
             }),
             recent_images,
             image_queue,

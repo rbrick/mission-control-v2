@@ -381,6 +381,7 @@ async fn call_node_tool(
                 "safe": st.inner.safe,
                 "savedSequences": st.saved_sequences,
                 "loadedSequence": st.loaded_sequence,
+                "sequenceSteps": st.inner.sequence.as_ref().map(|s| s.steps.clone()),
                 "runningPath": st.inner.sequence.filter(|s| s.running).map(|s| s.running_path),
             }))
         }

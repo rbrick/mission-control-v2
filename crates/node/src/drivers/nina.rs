@@ -23,7 +23,7 @@ use crate::types::{
     GuiderManualCommand, ImageQueueSnapshot, MountManualAction, MoveDirection, ObservatoryCapabilities,
     ObservatoryEquipmentCommand, ObservatoryGuiding, ObservatoryImagePreviewState,
     ObservatoryImageResult, ObservatorySequence, ObservatorySessionStep, Optics, RigSessionConfig,
-    SequenceExposure,
+    SequenceExposure, SequenceStep, SequenceStepState,
     Site,
 };
 
@@ -793,10 +793,7 @@ pub fn to_nina_sequence_json(
 
 fn find_targets_area<'a>(areas: &'a [Value]) -> Option<&'a Value> {
     if let Some(found) = areas.iter().find(|node| {
-        node.as_object()
-            .and_then(|o| o.get("Name"))
-            .and_then(|n| n.as_str())
-            .is_some_and(|n| n.eq_ignore_ascii_case("targets"))
+        plain_name(node).eq_ignore_ascii_case("targets")
             && node
                 .as_object()
                 .and_then(|o| o.get("Items"))
@@ -861,7 +858,204 @@ pub fn sequence_activity(response: &Value) -> Option<DriverSequenceActivity> {
         running: !running_path.is_empty(),
         running_path,
         loaded_targets,
+        steps: sequence_steps(areas),
     })
+}
+
+/// The Advanced API suffixes container, condition and trigger names with their kind.
+fn plain_name(node: &Value) -> String {
+    let name = node.get("Name").and_then(|v| v.as_str()).unwrap_or("").trim();
+    ["_Container", "_Condition", "_Trigger"]
+        .iter()
+        .find_map(|suffix| name.strip_suffix(suffix))
+        .unwrap_or(name)
+        .trim()
+        .to_string()
+}
+
+fn step_state(node: &Value) -> Option<SequenceStepState> {
+    let status = node.get("Status").and_then(|v| v.as_str()).unwrap_or("CREATED");
+    Some(match status.to_ascii_uppercase().as_str() {
+        "DISABLED" => return None,
+        "RUNNING" => SequenceStepState::Running,
+        "FINISHED" => SequenceStepState::Done,
+        "FAILED" => SequenceStepState::Failed,
+        "SKIPPED" => SequenceStepState::Skipped,
+        _ => SequenceStepState::Pending,
+    })
+}
+
+fn num_field(node: &Value, key: &str) -> Option<f64> {
+    node.get(key).and_then(|v| v.as_f64()).filter(|n| n.is_finite())
+}
+
+fn fmt_num(n: f64) -> String {
+    if (n - n.round()).abs() < 1e-9 {
+        format!("{}", n.round() as i64)
+    } else {
+        format!("{n}")
+    }
+}
+
+/// A filter as the Advanced API serializes it: an object with a name, or a bare string.
+fn filter_name(node: &Value) -> Option<String> {
+    let filter = node.get("Filter")?;
+    filter
+        .as_str()
+        .or_else(|| filter.get("Name").and_then(|v| v.as_str()))
+        .or_else(|| filter.get("_name").and_then(|v| v.as_str()))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn items(node: &Value) -> Option<&Vec<Value>> {
+    node.get("Items").and_then(|v| v.as_array())
+}
+
+/// "Connect All Equipment" -> "Connect all equipment"; acronyms like "RA" stay as they are.
+fn sentence_case(name: &str) -> String {
+    name.split(' ')
+        .enumerate()
+        .map(|(i, word)| {
+            let acronym = word.len() > 1 && word.chars().all(|c| !c.is_lowercase());
+            if i == 0 || acronym {
+                word.to_string()
+            } else {
+                word.to_lowercase()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn instruction_label(name: &str, node: &Value, target: Option<&str>) -> String {
+    let on = |verb: &str| match target {
+        Some(t) => format!("{verb} {t}"),
+        None => verb.to_string(),
+    };
+    match name.to_ascii_lowercase().as_str() {
+        "cool camera" => match num_field(node, "Temperature") {
+            Some(t) => format!("Cool camera to {} °C", fmt_num(t).replace('-', "−")),
+            None => "Cool camera".into(),
+        },
+        "slew to ra/dec" | "slew to alt/az" => on("Slew to"),
+        "center" => on("Slew and center"),
+        "center and rotate" => on("Slew, center and rotate"),
+        "run autofocus" => "Autofocus".into(),
+        "park scope" => "Park mount".into(),
+        "unpark scope" => "Unpark mount".into(),
+        "wait for altitude" => match target {
+            Some(t) => format!("Wait for {t} to rise"),
+            None => "Wait for altitude".into(),
+        },
+        "wait for time" => match (num_field(node, "Hours"), num_field(node, "Minutes")) {
+            (Some(h), Some(m)) => format!("Wait until {:02}:{:02}", h as i64, m as i64),
+            _ => "Wait for time".into(),
+        },
+        "switch filter" => match filter_name(node) {
+            Some(f) => format!("Switch to {f}"),
+            None => "Switch filter".into(),
+        },
+        "take exposure" => match num_field(node, "ExposureTime") {
+            Some(t) => format!("Capture {}s", fmt_num(t)),
+            None => "Capture".into(),
+        },
+        _ => sentence_case(name),
+    }
+}
+
+/// A container that loops one exposure (Smart Exposure, Take Many Exposures) is shown as a
+/// single capture step with a frame count, rather than its switch-filter/take-exposure parts.
+fn capture_step(node: &Value, children: &[Value], area: Option<&str>) -> Option<SequenceStep> {
+    let exposure = children.iter().find(|c| num_field(c, "ExposureTime").is_some() && items(c).is_none())?;
+    let only_parts = children.iter().all(|c| {
+        items(c).is_none() && matches!(plain_name(c).to_ascii_lowercase().as_str(), "take exposure" | "switch filter")
+    });
+    if !only_parts {
+        return None;
+    }
+    let filter = children.iter().find_map(filter_name);
+    let exposure_sec = num_field(exposure, "ExposureTime");
+    let name = match (filter, exposure_sec) {
+        (Some(f), Some(t)) => format!("Capture {f} {}s", fmt_num(t)),
+        (None, Some(t)) => format!("Capture {}s", fmt_num(t)),
+        (Some(f), None) => format!("Capture {f}"),
+        (None, None) => "Capture".into(),
+    };
+    let loop_cond = node
+        .get("Conditions")
+        .and_then(|v| v.as_array())
+        .and_then(|conds| conds.iter().find(|c| num_field(c, "Iterations").is_some()));
+    let total = loop_cond.and_then(|c| num_field(c, "Iterations")).map(|n| n.max(0.0) as u32);
+    let completed = loop_cond
+        .and_then(|c| num_field(c, "CompletedIterations"))
+        .or_else(|| num_field(exposure, "ExposureCount"))
+        .map(|n| n.max(0.0) as u32);
+    Some(SequenceStep {
+        name,
+        state: step_state(node)?,
+        area: area.map(str::to_string),
+        completed: completed.or(total.map(|_| 0)),
+        total,
+    })
+}
+
+fn collect_steps(nodes: &[Value], area: Option<&str>, target: Option<&str>, out: &mut Vec<SequenceStep>) {
+    for node in nodes {
+        let Some(state) = step_state(node) else { continue };
+        let name = plain_name(node);
+        match items(node) {
+            Some(children) => {
+                if let Some(step) = capture_step(node, children, area) {
+                    out.push(step);
+                    continue;
+                }
+                // A deep-sky object container names the target its slews and waits refer to.
+                let is_target = node.get("Target").is_some() || node.get("ExposureInfoList").is_some();
+                let target = if is_target && !name.is_empty() { Some(name.as_str()) } else { target };
+                collect_steps(children, area, target, out);
+            }
+            None => out.push(SequenceStep {
+                name: instruction_label(&name, node, target),
+                state,
+                area: area.map(str::to_string),
+                completed: None,
+                total: None,
+            }),
+        }
+    }
+}
+
+/// Flattens the loaded sequence into the steps a person would read off it, in run order.
+pub fn sequence_steps(areas: &[Value]) -> Vec<SequenceStep> {
+    let mut out = Vec::new();
+    let targets_area = find_targets_area(areas);
+    for area in areas {
+        let name = plain_name(area);
+        let label = if name.is_empty() { None } else { Some(name.as_str()) };
+        let Some(children) = items(area) else {
+            collect_steps(std::slice::from_ref(area), None, None, &mut out);
+            continue;
+        };
+        if !targets_area.is_some_and(|t| std::ptr::eq(t, area)) {
+            collect_steps(children, label, None, &mut out);
+            continue;
+        }
+        // Each container directly in the target area is a target. With only one, the waits
+        // around it ("Wait for altitude") are about it too.
+        let targets: Vec<&Value> = children.iter().filter(|c| items(c).is_some()).collect();
+        let only = match targets.as_slice() {
+            [one] => Some(plain_name(one)).filter(|n| !n.is_empty()),
+            _ => None,
+        };
+        for child in children {
+            let own = items(child).is_some().then(|| plain_name(child)).filter(|n| !n.is_empty());
+            let target = own.as_deref().or(only.as_deref());
+            collect_steps(std::slice::from_ref(child), label, target, &mut out);
+        }
+    }
+    out
 }
 
 pub fn image_summary(index: usize, response: &Value) -> Option<DriverImageSummary> {
@@ -2563,6 +2757,63 @@ mod tests {
                 "expected {expected}°, NINA would deserialize {got}° from {coords:?}"
             );
         }
+    }
+
+    #[test]
+    fn flattens_sequence_into_steps() {
+        let tree = serde_json::json!([
+            { "Name": "Start_Container", "Status": "FINISHED", "Conditions": [], "Triggers": [], "Items": [
+                { "Name": "Beginning Sequence_Container", "Status": "FINISHED", "Items": [
+                    { "Name": "Connect All Equipment", "Status": "FINISHED" },
+                    { "Name": "Cool Camera", "Status": "FINISHED", "Temperature": -10.0 },
+                    { "Name": "Open Flat Panel Cover", "Status": "DISABLED" }
+                ] }
+            ] },
+            { "Name": "Targets_Container", "Status": "RUNNING", "Items": [
+                { "Name": "Wait for Altitude", "Status": "FINISHED" },
+                { "Name": "NGC 7000_Container", "Status": "RUNNING", "Items": [
+                    { "Name": "Center", "Status": "FINISHED" },
+                    { "Name": "Run Autofocus", "Status": "FINISHED" },
+                    { "Name": "Target Imaging Instructions_Container", "Status": "RUNNING", "Items": [
+                        { "Name": "Smart Exposure_Container", "Status": "RUNNING",
+                          "Conditions": [{ "Name": "Loop For Iterations_Condition", "Iterations": 36, "CompletedIterations": 18 }],
+                          "Items": [
+                            { "Name": "Switch Filter", "Status": "FINISHED", "Filter": { "Name": "Ha" } },
+                            { "Name": "Take Exposure", "Status": "RUNNING", "ExposureTime": 300.0, "ExposureCount": 18 }
+                        ] },
+                        { "Name": "Smart Exposure_Container", "Status": "CREATED",
+                          "Conditions": [{ "Name": "Loop For Iterations_Condition", "Iterations": 20, "CompletedIterations": 0 }],
+                          "Items": [
+                            { "Name": "Switch Filter", "Status": "CREATED", "Filter": { "Name": "OIII" } },
+                            { "Name": "Take Exposure", "Status": "CREATED", "ExposureTime": 300.0 }
+                        ] }
+                    ] }
+                ] }
+            ] },
+            { "Name": "End_Container", "Status": "CREATED", "Items": [
+                { "Name": "Park Scope", "Status": "CREATED" }
+            ] }
+        ]);
+        let steps = sequence_steps(tree.as_array().unwrap());
+        let summary: Vec<(&str, SequenceStepState, Option<&str>, Option<u32>, Option<u32>)> = steps
+            .iter()
+            .map(|s| (s.name.as_str(), s.state, s.area.as_deref(), s.completed, s.total))
+            .collect();
+        use SequenceStepState::*;
+        assert_eq!(
+            summary,
+            vec![
+                ("Connect all equipment", Done, Some("Start"), None, None),
+                ("Cool camera to −10 °C", Done, Some("Start"), None, None),
+                ("Wait for NGC 7000 to rise", Done, Some("Targets"), None, None),
+                ("Slew and center NGC 7000", Done, Some("Targets"), None, None),
+                ("Autofocus", Done, Some("Targets"), None, None),
+                ("Capture Ha 300s", Running, Some("Targets"), Some(18), Some(36)),
+                ("Capture OIII 300s", Pending, Some("Targets"), Some(0), Some(20)),
+                ("Park mount", Pending, Some("End"), None, None),
+            ]
+        );
+        assert!(find_targets_area(tree.as_array().unwrap()).is_some_and(|a| plain_name(a) == "Targets"));
     }
 
     #[test]

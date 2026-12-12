@@ -12,7 +12,7 @@ use crate::session::SessionOutline;
 use crate::types::{
     DeviceState, FlatPanelStatus, FocuserStatus, MoveDirection, ObservatoryCapabilities, RotatorStatus,
     ObservatoryEquipmentCommand, ObservatoryGuiding, ObservatorySequence, Optics, RigSessionConfig,
-    Site, Target,
+    SequenceStep, Site, Target,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -66,6 +66,7 @@ pub struct DriverSequenceActivity {
     pub running: bool,
     pub running_path: Vec<String>,
     pub loaded_targets: Vec<String>,
+    pub steps: Vec<SequenceStep>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

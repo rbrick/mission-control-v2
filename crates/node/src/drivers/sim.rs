@@ -27,7 +27,7 @@ use crate::types::{
     FocuserManualCommand, FocuserStatus, FocuserStepSizes, GuideRms, GuideStep, GuiderManualCommand,
     MountManualAction, MoveDirection, ObservatoryCapabilities, ObservatoryEquipmentCommand,
     ObservatoryGuiding, ObservatorySequence, Optics, RigSessionConfig, RotatorManualCommand,
-    RotatorStatus, Site,
+    RotatorStatus, SequenceStep, SequenceStepState, Site,
 };
 
 const AMBIENT_C: f64 = 14.0;
@@ -51,6 +51,60 @@ const EXPOSURE_CYCLE: Duration = Duration::from_secs(65);
 const EXPOSURE_TIME: Duration = Duration::from_secs(60);
 const GUIDE_STEP_EVERY: Duration = Duration::from_secs(2);
 const FILTERS: [&str; 7] = ["L", "R", "G", "B", "Ha", "OIII", "SII"];
+const SIM_FRAMES: u32 = 36;
+
+/// A scripted night for the loaded target: setup steps take a few seconds each, then frames
+/// come one per exposure cycle. `elapsed` is how long the sequence has run, if it is running.
+fn sim_steps(target: &str, filter: &str, elapsed: Option<Duration>) -> Vec<SequenceStep> {
+    let setup: [(&str, String, f64); 5] = [
+        ("Start", "Connect all equipment".into(), 2.0),
+        ("Start", "Cool camera to −10 °C".into(), 8.0),
+        ("Targets", format!("Slew and center {target}"), 6.0),
+        ("Targets", format!("Autofocus on {filter}"), 15.0),
+        ("Targets", "Start guiding".into(), 4.0),
+    ];
+    let mut t = elapsed.map_or(-1.0, |d| d.as_secs_f64());
+    let state_for = |t: &mut f64, len: f64| {
+        let state = if *t < 0.0 {
+            SequenceStepState::Pending
+        } else if *t < len {
+            SequenceStepState::Running
+        } else {
+            SequenceStepState::Done
+        };
+        if *t >= 0.0 {
+            *t = if *t < len { -1.0 } else { *t - len };
+        }
+        state
+    };
+    let step = |area: &str, name: String, state| SequenceStep {
+        name,
+        state,
+        area: Some(area.to_string()),
+        completed: None,
+        total: None,
+    };
+    let mut steps: Vec<SequenceStep> = setup
+        .into_iter()
+        .map(|(area, name, len)| {
+            let state = state_for(&mut t, len);
+            step(area, name, state)
+        })
+        .collect();
+    let cycle = EXPOSURE_CYCLE.as_secs_f64();
+    let frames = if t < 0.0 { 0 } else { ((t / cycle) as u32).min(SIM_FRAMES) };
+    let capture = state_for(&mut t, cycle * f64::from(SIM_FRAMES));
+    steps.push(SequenceStep {
+        completed: Some(if capture == SequenceStepState::Done { SIM_FRAMES } else { frames }),
+        total: Some(SIM_FRAMES),
+        ..step("Targets", format!("Capture {filter} {}s", EXPOSURE_TIME.as_secs()), capture)
+    });
+    for name in ["Stop guiding", "Park mount", "Warm camera"] {
+        let state = state_for(&mut t, 3.0);
+        steps.push(step("End", name.into(), state));
+    }
+    steps
+}
 
 const SITE: Site = Site {
     latitude_deg: 51.5,
@@ -538,6 +592,10 @@ impl ObservatoryDriver for SimDriver {
                 Vec::new()
             },
             loaded_targets: st.loaded.iter().cloned().collect(),
+            steps: match &st.loaded {
+                Some(target) => sim_steps(target, FILTERS[st.filter], st.running_since.map(|since| now.duration_since(since))),
+                None => Vec::new(),
+            },
         };
         Ok(DriverStatus {
             driver: "Simulator".to_string(),

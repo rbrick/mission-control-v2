@@ -148,6 +148,7 @@ impl Ekos {
             running,
             running_path,
             loaded_targets: targets,
+            steps: Vec::new(),
         })
     }
 

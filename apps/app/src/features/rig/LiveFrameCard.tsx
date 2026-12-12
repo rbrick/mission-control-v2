@@ -12,6 +12,7 @@ import { loadStagePref, saveStagePref, type StageMode, type StagePref } from "..
 import { useNode } from "../../state/nodeContext";
 import { useFrameImage } from "../../state/useFrameImage";
 import { PierCameraPlayer } from "../observatory/PierCameraPlayer";
+import { SequenceStepsPreview } from "../sequences/SequenceSteps";
 
 /** Below this card width, split view stacks the two panes instead of putting them side by side. */
 const SIDE_BY_SIDE_MIN = 560;
@@ -203,28 +204,32 @@ export function LiveFrameCard({
           </View>
         ) : null}
       </View>
-      <View className="flex-row items-center justify-between gap-3 px-4 py-3">
-        <Text className="flex-1 text-sm" numberOfLines={1}>
-          {sequence?.running ? (
-            <>
-              <Text className="text-sm font-semibold">{sequence.loadedName ?? "Sequence"}</Text>
-              <Text className="text-sm text-muted-foreground">
-                {sequence.runningPath.length > 1 ? `  ${sequence.runningPath.slice(1).join(" › ")}` : "  running"}
-              </Text>
-            </>
-          ) : sequence?.loadedName ? (
-            <>
-              <Text className="text-sm font-semibold">{sequence.loadedName}</Text>
-              <Text className="text-sm text-muted-foreground">  loaded, not running</Text>
-            </>
-          ) : (
-            <Text className="text-sm text-muted-foreground">Nothing planned</Text>
-          )}
-        </Text>
-        <Button variant="outline" size="sm" onPress={onOpenPlan}>
-          <Text>{sequence?.loadedName ? "Edit plan" : "Plan"}</Text>
-        </Button>
-      </View>
+      {sequence?.steps && sequence.steps.length > 0 ? (
+        <SequenceStepsPreview sequence={sequence} onOpenPlan={onOpenPlan} />
+      ) : (
+        <View className="flex-row items-center justify-between gap-3 px-4 py-3">
+          <Text className="flex-1 text-sm" numberOfLines={1}>
+            {sequence?.running ? (
+              <>
+                <Text className="text-sm font-semibold">{sequence.loadedName ?? "Sequence"}</Text>
+                <Text className="text-sm text-muted-foreground">
+                  {sequence.runningPath.length > 1 ? `  ${sequence.runningPath.slice(1).join(" › ")}` : "  running"}
+                </Text>
+              </>
+            ) : sequence?.loadedName ? (
+              <>
+                <Text className="text-sm font-semibold">{sequence.loadedName}</Text>
+                <Text className="text-sm text-muted-foreground">  loaded, not running</Text>
+              </>
+            ) : (
+              <Text className="text-sm text-muted-foreground">Nothing planned</Text>
+            )}
+          </Text>
+          <Button variant="outline" size="sm" onPress={onOpenPlan}>
+            <Text>{sequence?.loadedName ? "Edit plan" : "Plan"}</Text>
+          </Button>
+        </View>
+      )}
     </View>
   );
 }
