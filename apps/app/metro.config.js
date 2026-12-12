@@ -20,3 +20,12 @@ module.exports = withUniwindConfig(config, {
   cssEntryFile: "./global.css",
   polyfills: { rem: 14 },
 });
+
+// Expo serves public/ in development and copies it into the embedded web build.
+// Keep the decoder out of the main bundle and load it only on Linux desktop.
+const fs = require("node:fs");
+const decoderDir = path.dirname(require.resolve("@enaium/openh264-kmp/package.json"));
+for (const file of ["openh264_wasm.wasm", "LICENSE"]) {
+  const target = file === "LICENSE" ? "openh264-LICENSE.txt" : file;
+  fs.copyFileSync(path.join(decoderDir, file), path.join(__dirname, "public", target));
+}

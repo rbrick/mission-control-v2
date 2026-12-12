@@ -226,6 +226,9 @@ importers:
       '@discovery/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
+      '@enaium/openh264-kmp':
+        specifier: 1.0.1-fixed.2.7.0
+        version: 1.0.1-fixed.2.7.0
       '@rn-primitives/collapsible':
         specifier: 1.5.2
         version: 1.5.2(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.0(react@19.3.0))(react-native-web@0.21.4(react-dom@19.3.0(react@19.3.0))(react@19.3.0))(react-native@0.88.1(@babel/core@7.29.17(supports-color@8.1.1))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)
@@ -341,6 +344,9 @@ importers:
         version: 1.8.0(@types/node@24.12.4)(@vitest/ui@5.1.1)(jiti@2.7.0)(terser@5.51.4)(typescript@5.9.3)
 
 packages:
+
+  '@enaium/openh264-kmp@1.0.1-fixed.2.7.0':
+    resolution: {integrity: sha512-ozCjLcVFW0NRmPQOW+E/K6rMgmICEPo+YD6X87CtQ6udc3MvQpZwksXuxqz/6gW01eGa4SJg8parxRX3JE5AVQ==}
 
   2g@1.0.1:
     resolution: {integrity: sha512-+uViadKOS/wwR4pFu5g8TPn3QHpKqoX19JHCnp8k/3cLpImdcXozwvZA6Q/5PeW3AcU8neL8faaMidBcv7o8CA==}
@@ -4380,6 +4386,8 @@ packages:
         optional: true
 
 snapshots:
+
+  '@enaium/openh264-kmp@1.0.1-fixed.2.7.0': {}
 
   2g@1.0.1(typescript@5.9.3):
     optionalDependencies:

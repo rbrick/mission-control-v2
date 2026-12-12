@@ -1,11 +1,13 @@
 import { openObservatoryCameraSocket } from "@discovery/protocol/camera";
 import { createFmp4Muxer, type Fmp4Output } from "@discovery/protocol/fmp4";
+import type { ObservatoryCameraFrame } from "@discovery/protocol/observatory";
 import * as React from "react";
 import { ActivityIndicator, View } from "react-native";
 
 import { Button } from "../../components/ui/button";
 import { Text } from "../../components/ui/text";
 import { isDesktopShell } from "../../lib/desktopShell";
+import { startLinuxCamera } from "./linuxCamera";
 
 export type CameraStreamState = "connecting" | "streaming" | "unsupported" | "error";
 
@@ -19,7 +21,8 @@ export interface PierCameraPlayerProps {
 
 const MAX_LATENCY_SEC = 1;
 const KEEP_BEHIND_SEC = 10;
-const MAX_QUEUED_SEGMENTS = 16;
+// Allow the complete 16-frame server replay plus initialization and live arrivals.
+const MAX_QUEUED_SEGMENTS = 32;
 const MIN_SEEK_INTERVAL_MS = 1000;
 const CONNECT_TIMEOUT_MS = 90_000;
 const FRAME_FLUSH_MS = 150;
@@ -36,12 +39,15 @@ const MediaSourceType: typeof MediaSource | undefined = isDesktopShell()
   : managedMediaSource ?? globalThis.MediaSource;
 
 export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: PierCameraPlayerProps) {
+  const [workerFailed, setWorkerFailed] = React.useState(false);
+  const useCanvas = !workerFailed && isDesktopShell() && /Linux/i.test(navigator.userAgent);
+  const canvasRef = React.useRef<HTMLCanvasElement>(null);
   const videoRef = React.useRef<HTMLVideoElement>(null);
   const autoRetriesRef = React.useRef(0);
   const [attempt, setAttempt] = React.useState(0);
   const [failureReason, setFailureReason] = React.useState<string | null>(null);
   const [state, setState] = React.useState<CameraStreamState>(
-    MediaSourceType === undefined ? "unsupported" : "connecting",
+    !useCanvas && MediaSourceType === undefined ? "unsupported" : "connecting",
   );
 
   React.useEffect(() => {
@@ -50,12 +56,18 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
 
   React.useEffect(() => {
     const video = videoRef.current;
-    if (MediaSourceType === undefined || video === null) return;
+    const canvas = canvasRef.current;
+    if (!useCanvas && MediaSourceType === undefined) {
+      setState("unsupported");
+      return;
+    }
     setState("connecting");
     setFailureReason(null);
     const abort = new AbortController();
     let objectUrl: string | null = null;
     let connectTimer: ReturnType<typeof setTimeout> | undefined;
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    abort.signal.addEventListener("abort", () => clearTimeout(idleTimer), { once: true });
     let frameTimer: ReturnType<typeof setTimeout> | undefined;
     let setupTimer: ReturnType<typeof setTimeout> | undefined;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -63,7 +75,7 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
     let presentationCallback: number | undefined;
 
     const detachVideo = () => {
-      if (objectUrl !== null) {
+      if (video && objectUrl !== null) {
         video.pause();
         video.removeAttribute("src");
         video.load();
@@ -75,19 +87,7 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
     // Defer MediaSource/decoder setup by one frame so the page paints before WebView2 initializes H.264.
     const start = () => {
       if (abort.signal.aborted) return;
-      const mediaSource = new MediaSourceType();
       const desktop = isDesktopShell();
-      if (!desktop) {
-        objectUrl = URL.createObjectURL(mediaSource);
-        video.muted = true;
-        video.disableRemotePlayback = true;
-        video.src = objectUrl;
-      }
-      const muxer = createFmp4Muxer();
-      const queue: Fmp4Output[] = [];
-      let sourceBuffer: SourceBuffer | undefined;
-      let waitForKeyframe = false;
-      let lastSeekAt = 0;
       let streaming = false;
       let lastPacketAt = 0;
       let sparseStream = false;
@@ -97,8 +97,8 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
       let decoderTimerArmed = false;
 
       const markStreaming = () => {
-        lastPresentedAt = Date.now();
         if (streaming) return;
+        lastPresentedAt = Date.now();
         streaming = true;
         clearTimeout(connectTimer);
         autoRetriesRef.current = 0;
@@ -131,23 +131,106 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
         connectTimer = setTimeout(() => {
           if (!streaming) {
             const bufferedRanges: string[] = [];
-            for (let i = 0; i < video.buffered.length; i++) {
+            for (let i = 0; video && i < video.buffered.length; i++) {
               bufferedRanges.push(
                 `${video.buffered.start(i).toFixed(2)}-${video.buffered.end(i).toFixed(2)}`,
               );
             }
             console.warn("[pier-cam] timeout diagnostics", {
               reason,
-              readyState: video.readyState,
+              readyState: video?.readyState,
               mediaAppended,
               buffered: bufferedRanges,
-              videoErrorCode: video.error?.code ?? null,
+              videoErrorCode: video?.error?.code ?? null,
             });
             failStream(reason);
           }
         }, timeout);
       };
       waitFor(CONNECT_TIMEOUT_MS, "Timed out connecting to the pier camera.");
+
+      const connect = (push: (frame: ObservatoryCameraFrame) => void) => {
+        void (async () => {
+          try {
+            const streamUrl = await resolveStreamUrl(abort.signal);
+            if (abort.signal.aborted) return;
+            openObservatoryCameraSocket({
+              url: streamUrl,
+              signal: abort.signal,
+              onEvent: (event) => {
+                if (abort.signal.aborted) return;
+                if (event.type === "error") {
+                  console.warn("[pier-cam] socket error:", event.code);
+                  if (event.code === "connection") {
+                    failStream(`Camera stream error (${event.code})`);
+                  } else {
+                    clearTimeout(connectTimer);
+                    clearTimeout(frameTimer);
+                    clearInterval(presentationTimer);
+                    setFailureReason(`Camera stream error (${event.code})`);
+                    setState("unsupported");
+                    abort.abort();
+                    detachVideo();
+                  }
+                  return;
+                }
+                if (event.type === "closed") {
+                  failStream(event.reason || `Camera connection closed (code ${event.code}).`);
+                  return;
+                }
+                if (event.type === "ready") {
+                  if (event.value.codec !== undefined && !event.value.codec.startsWith("avc1.")) {
+                    clearTimeout(connectTimer);
+                    setState("unsupported");
+                    abort.abort();
+                    detachVideo();
+                  } else if (!streaming && (!desktop || objectUrl === null)) {
+                    waitFor(FIRST_FRAME_TIMEOUT_MS, "Timed out waiting for first pier camera frame.");
+                  }
+                  return;
+                }
+                // A socket can stay open after its upstream stops sending pictures.
+                clearTimeout(idleTimer);
+                idleTimer = setTimeout(() => {
+                  failStream("The pier camera stopped sending frames.");
+                }, FIRST_FRAME_TIMEOUT_MS);
+                push(event.value);
+              },
+            });
+          } catch (cause) {
+            failStream(`resolveStreamUrl failed: ${String(cause)}`);
+          }
+        })();
+      };
+
+      if (useCanvas && canvas) {
+        const fallback = () => {
+          if (abort.signal.aborted) return;
+          console.warn("[pier-cam] Linux decoder unavailable, falling back to MediaSource.");
+          clearTimeout(connectTimer);
+          abort.abort();
+          setWorkerFailed(true);
+        };
+        try {
+          connect(startLinuxCamera(canvas, abort.signal, markStreaming, fallback));
+        } catch {
+          fallback();
+        }
+        return;
+      }
+      if (!video || !MediaSourceType) return;
+      const mediaSource = new MediaSourceType();
+      if (!desktop) {
+        objectUrl = URL.createObjectURL(mediaSource);
+        video.muted = true;
+        video.disableRemotePlayback = true;
+        video.src = objectUrl;
+      }
+      const muxer = createFmp4Muxer();
+      const queue: Fmp4Output[] = [];
+      let sourceBuffer: SourceBuffer | undefined;
+      let waitForKeyframe = false;
+      let lastSeekAt = 0;
 
       const pump = () => {
         if (abort.signal.aborted || mediaSource.readyState !== "open") return;
@@ -257,9 +340,11 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
             if (waitForKeyframe && !output.keyframe) continue;
             waitForKeyframe = false;
             if (queue.length >= MAX_QUEUED_SEGMENTS) {
+              if (!output.keyframe) {
+                waitForKeyframe = true;
+                continue;
+              }
               queue.splice(0, queue.length, ...queue.filter((queued) => queued.type === "init"));
-              waitForKeyframe = !output.keyframe;
-              if (waitForKeyframe) continue;
             }
           }
           queue.push(output);
@@ -282,6 +367,7 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
       if (desktop && typeof video.requestVideoFrameCallback === "function") {
         const presented = () => {
           if (abort.signal.aborted) return;
+          lastPresentedAt = Date.now();
           markStreaming();
           presentationCallback = video.requestVideoFrameCallback(presented);
         };
@@ -325,60 +411,16 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
         failStream(video.error?.message || "The video decoder could not play the pier camera stream.");
       }, { signal: abort.signal });
 
-      void (async () => {
-        try {
-          const streamUrl = await resolveStreamUrl(abort.signal);
-          if (abort.signal.aborted) return;
-          openObservatoryCameraSocket({
-            url: streamUrl,
-            signal: abort.signal,
-            onEvent: (event) => {
-              if (event.type === "error") {
-                console.warn("[pier-cam] socket error:", event.code);
-                if (event.code === "connection") {
-                  failStream(`Camera stream error (${event.code})`);
-                } else {
-                  clearTimeout(connectTimer);
-                  clearTimeout(frameTimer);
-                  clearInterval(presentationTimer);
-                  setFailureReason(`Camera stream error (${event.code})`);
-                  setState("unsupported");
-                  abort.abort();
-                  detachVideo();
-                }
-                return;
-              }
-              if (event.type === "closed") {
-                if (!abort.signal.aborted) {
-                  failStream(event.reason || `Camera connection closed (code ${event.code}).`);
-                }
-                return;
-              }
-              if (event.type === "ready") {
-                if (event.value.codec !== undefined && !event.value.codec.startsWith("avc1.")) {
-                  clearTimeout(connectTimer);
-                  setState("unsupported");
-                  abort.abort();
-                  detachVideo();
-                } else if (!streaming && (!desktop || objectUrl === null)) {
-                  waitFor(FIRST_FRAME_TIMEOUT_MS, "Timed out waiting for first pier camera frame.");
-                }
-                return;
-              }
-              const receivedAt = Date.now();
-              sparseStream = lastPacketAt > 0 && receivedAt - lastPacketAt >= MIN_SEEK_INTERVAL_MS;
-              lastPacketAt = receivedAt;
-              clearTimeout(frameTimer);
-              enqueue(muxer.push(event.value));
-              if (!abort.signal.aborted) {
-                frameTimer = setTimeout(() => enqueue(muxer.flush()), FRAME_FLUSH_MS);
-              }
-            },
-          });
-        } catch (cause) {
-          failStream(`resolveStreamUrl failed: ${String(cause)}`);
+      connect((frame) => {
+        const receivedAt = Date.now();
+        sparseStream = lastPacketAt > 0 && receivedAt - lastPacketAt >= MIN_SEEK_INTERVAL_MS;
+        lastPacketAt = receivedAt;
+        clearTimeout(frameTimer);
+        enqueue(muxer.push(frame));
+        if (!abort.signal.aborted) {
+          frameTimer = setTimeout(() => enqueue(muxer.flush()), FRAME_FLUSH_MS);
         }
-      })();
+      });
     };
     const rafId = requestAnimationFrame(() => {
       setupTimer = setTimeout(start, 0);
@@ -391,24 +433,28 @@ export function PierCameraPlayer({ resolveStreamUrl, rigId, detail, fill }: Pier
       clearTimeout(frameTimer);
       clearTimeout(retryTimer);
       clearInterval(presentationTimer);
-      if (presentationCallback !== undefined) video.cancelVideoFrameCallback(presentationCallback);
+      if (presentationCallback !== undefined) video?.cancelVideoFrameCallback(presentationCallback);
       abort.abort();
       detachVideo();
     };
-  }, [resolveStreamUrl, rigId, attempt]);
+  }, [resolveStreamUrl, rigId, attempt, useCanvas]);
 
   return (
     <View
       className={fill ? "relative flex-1 overflow-hidden bg-black" : "relative overflow-hidden rounded-lg border border-border bg-black"}
       style={fill ? undefined : { height: 240 }}
     >
-      <video
-        ref={videoRef}
-        style={{ width: "100%", height: "100%", objectFit: "contain" }}
-        autoPlay
-        muted
-        playsInline
-      />
+      {useCanvas ? (
+        <canvas ref={canvasRef} style={{ width: "100%", height: "100%", objectFit: "contain" }} />
+      ) : (
+        <video
+          ref={videoRef}
+          style={{ width: "100%", height: "100%", objectFit: "contain" }}
+          autoPlay
+          muted
+          playsInline
+        />
+      )}
       {state !== "streaming" ? (
         <View
           className="absolute inset-0 items-center justify-center gap-3 px-4"

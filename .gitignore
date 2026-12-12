@@ -13,3 +13,5 @@ uniwind-types.d.ts
 /target
 target/
 apps/desktop/src-tauri/gen
+/apps/app/public/openh264_wasm.wasm
+/apps/app/public/openh264-LICENSE.txt
