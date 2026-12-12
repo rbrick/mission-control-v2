@@ -154,7 +154,7 @@ export function RigSessionFields({
           <Text className="text-xs text-muted-foreground">
             {ekos
               ? "Cooling and dithering apply to the capture queue. Target waits, alignment, focus, and guiding apply in Scheduler mode. Set startup and shutdown procedures in Ekos."
-              : "Every sequence on this rig connects, waits until safe, positions the mount, opens and disconnects the flat panel and cools before imaging, then reconnects the flat panel to close and shuts down the same way. Steps for equipment NINA doesn't have are skipped."}
+              : "Every sequence on this rig connects, waits until safe, positions the mount, opens and disconnects the flat panel and cools before imaging, then reconnects, closes, and disconnects the flat panel and shuts down the same way. Steps for equipment NINA doesn't have are skipped."}
           </Text>
         </View>
       ) : null}

@@ -176,6 +176,7 @@ function outlineFor(sequence: ObservatorySequence): SessionOutline {
       "Stop guiding",
       "Connect the flat panel",
       "Close the flat panel cover",
+      "Disconnect the flat panel",
       "Warm the camera",
       "Park the mount",
       "Disconnect all equipment",

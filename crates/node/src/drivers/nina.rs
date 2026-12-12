@@ -2374,12 +2374,14 @@ mod tests {
                 "NINA.Sequencer.SequenceItem.Guider.StopGuiding",
                 "NINA.Sequencer.SequenceItem.Connect.ConnectEquipment",
                 "NINA.Sequencer.SequenceItem.FlatDevice.CloseCover",
+                "NINA.Sequencer.SequenceItem.Connect.DisconnectEquipment",
                 "NINA.Sequencer.SequenceItem.Telescope.ParkScope",
                 "NINA.Sequencer.SequenceItem.Camera.WarmCamera",
                 "NINA.Sequencer.SequenceItem.Connect.DisconnectAllEquipment",
             ]
         );
         assert_eq!(end["Items"]["$values"][1]["SelectedDevice"], "Flat Panel");
+        assert_eq!(end["Items"]["$values"][3]["SelectedDevice"], "Flat Panel");
 
         assert_eq!(
             to_nina_sequence_json(&m42_plan(), &default_plan(), &ha_filter(), Some(true)),
@@ -2419,11 +2421,13 @@ mod tests {
                 "NINA.Sequencer.SequenceItem.Guider.StopGuiding",
                 "NINA.Sequencer.SequenceItem.Connect.ConnectEquipment",
                 "NINA.Sequencer.SequenceItem.FlatDevice.CloseCover",
+                "NINA.Sequencer.SequenceItem.Connect.DisconnectEquipment",
                 "NINA.Sequencer.SequenceItem.Telescope.ParkScope",
                 "NINA.Sequencer.SequenceItem.Camera.WarmCamera",
             ]
         );
         assert_eq!(end["Items"]["$values"][1]["SelectedDevice"], "Flat Panel");
+        assert_eq!(end["Items"]["$values"][3]["SelectedDevice"], "Flat Panel");
     }
 
     #[test]

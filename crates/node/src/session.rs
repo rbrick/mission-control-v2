@@ -89,7 +89,7 @@ pub fn resolve_session(
         teardown.push(Step::StopGuiding);
     }
     if equipment.flat_panel {
-        teardown.extend([Step::ConnectFlatPanel, Step::CloseCover]);
+        teardown.extend([Step::ConnectFlatPanel, Step::CloseCover, Step::DisconnectFlatPanel]);
     }
     teardown.extend(end_position);
     if end_position == Some(Step::FindHome) {
@@ -270,6 +270,7 @@ mod tests {
                 Step::StopGuiding,
                 Step::ConnectFlatPanel,
                 Step::CloseCover,
+                Step::DisconnectFlatPanel,
                 Step::Park,
                 Step::Warm,
                 Step::DisconnectAll,
@@ -326,6 +327,7 @@ mod tests {
             [
                 Step::ConnectFlatPanel,
                 Step::CloseCover,
+                Step::DisconnectFlatPanel,
                 Step::FindHome,
                 Step::StopTracking,
                 Step::DisconnectAll,
@@ -359,6 +361,7 @@ mod tests {
                 Step::StopGuiding,
                 Step::ConnectFlatPanel,
                 Step::CloseCover,
+                Step::DisconnectFlatPanel,
                 Step::Park,
                 Step::Warm,
             ]
